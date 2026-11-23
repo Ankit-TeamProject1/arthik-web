@@ -2,15 +2,22 @@ import { APP_VERSION, AUTO_LOCK_MS } from './config.js';
 import * as dbx from './dropbox.js';
 import { optionList, sameName, KIND_LABEL } from './lists.js';
 import { encrypt, decrypt, isEncrypted } from './crypto.js';
-import { loanEmi, loanSchedule } from './calc.js';
+import { planMerge } from './merge.js';
+import { exportBook, planSheets } from './sheets.js';
+import { loanEmi, loanSchedule, loanPrepay, ppfEpfValue, epfParts, ppfAmt } from './calc.js';
 import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.js';
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
-import { RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
+import { skipInBook, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
 import { GOAL_MAP, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
 
 const root = document.getElementById('app');
-const S = { pw: null, enc: null, rev: null, modified: null, data: null, bookIdx: 0, offline: false, error: '', busy: false };
+const S = { space: 'me', pw: null, enc: null, rev: null, modified: null, data: null, bookIdx: 0, offline: false, error: '', busy: false };
+const STASH = {};   // the personal file kept in memory while a shared space is open
+const cl = () => S.space === 'shared'
+  ? { download: () => dbx.shared.download(), upload: (t, r) => dbx.shared.upload(t, r), isSignedIn: () => dbx.shared.isSignedIn() }
+  : { download: () => dbx.download(), upload: (t, r) => dbx.upload(t, r), isSignedIn: () => dbx.isSignedIn() };
+const sharedCfg = () => dbx.sharedPath() || {};
 
 // ---------- tiny DOM helper (text is always set as text, never as HTML) ----------
 // Never print the word "null": skip empty children everywhere replaceChildren / append are used.
@@ -37,7 +44,7 @@ function mount(...nodes) { root.replaceChildren(...nodes); }
 
 // ---------- local cache of the (still encrypted) file, for offline viewing ----------
 const CACHE = 'arthik.cache';
-function cacheSave() { try { localStorage.setItem(CACHE, JSON.stringify({ enc: S.enc, rev: S.rev, modified: S.modified })); } catch {} }
+function cacheSave() { if (S.space === 'shared') return; try { localStorage.setItem(CACHE, JSON.stringify({ enc: S.enc, rev: S.rev, modified: S.modified })); } catch {} }
 function cacheLoad() { try { return JSON.parse(localStorage.getItem(CACHE) || 'null'); } catch { return null; } }
 
 // ---------- auto-lock ----------
@@ -45,7 +52,7 @@ let lockTimer = null, lastActive = Date.now();
 function touch() { lastActive = Date.now(); clearTimeout(lockTimer); if (S.data) lockTimer = setTimeout(lock, AUTO_LOCK_MS); }
 ['click', 'keydown', 'touchstart', 'scroll', 'mousemove'].forEach(e => addEventListener(e, touch, { passive: true }));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.data && Date.now() - lastActive > AUTO_LOCK_MS) lock(); });
-function lock() { dueSeen.clear(); S.data = null; S.pw = null; closeModal(); view.cache = null; clearTimeout(lockTimer); if (S.enc) screenUnlock('Locked.'); else screenWelcome(); }
+function lock() { dueSeen.clear(); S.data = null; S.pw = null; Object.keys(STASH).forEach(k => delete STASH[k]); closeModal(); view.cache = null; clearTimeout(lockTimer); if (S.enc) screenUnlock('Locked.'); else screenWelcome(); }
 
 // ---------- screens: welcome / sign-in ----------
 function shell(...content) {
@@ -62,6 +69,7 @@ function screenWelcome() {
     errBox(),
     h('button', { class: 'btn primary big', onclick: () => dbx.startSignIn().catch(e => { S.error = e.message; screenWelcome(); }) }, 'Sign in with Dropbox'),
     h('div', { class: 'small' }, 'Works the same in Chrome on a laptop, Safari on iPhone and iPad.'),
+    h('button', { class: 'link', onclick: () => screenJoin() }, 'Join a shared space (household)'),
     h('button', { class: 'link', onclick: screenViewFile }, 'Just look at a backup file (no sign-in, nothing is saved)'),
   )));
 }
@@ -87,6 +95,54 @@ function screenViewFile() {
     h('button', { class: 'link', onclick: screenWelcome }, 'Back'))));
 }
 
+// ---------- household sharing: a second, separate encrypted file that several people open ----------
+async function openMine() {   // back to the personal file
+  S.space = 'me'; S.data = null; S.pw = null; S.error = '';
+  if (STASH.me) { Object.assign(S, STASH.me); delete STASH.me; if (S.data) { touch(); return route(); } }
+  screenBusy('Loading…');
+  try { const f = await dbx.download(); if (!f) return screenSetup(false); S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave(); screenUnlock(); }
+  catch (e) { const c = cacheLoad(); if (!c) { S.error = e.message; return screenWelcome(); } S.enc = c.enc; S.rev = c.rev; S.modified = c.modified; S.offline = true; screenUnlock(); }
+}
+async function openShared() {   // load the shared file, then ask for its password
+  const cfg = sharedCfg(); if (!cfg.path) return screenJoin();
+  screenBusy('Opening the shared space…');
+  try {
+    const f = await dbx.shared.download();
+    if (!f) { S.error = 'The shared file was not found at ' + cfg.path + '. Check that the owner has shared the folder with this Dropbox account.'; return screenJoin(); }
+    if (S.data && S.space === 'me') STASH.me = { data: S.data, pw: S.pw, enc: S.enc, rev: S.rev, modified: S.modified, bookIdx: S.bookIdx, offline: S.offline };
+    S.space = 'shared'; S.data = null; S.pw = null; S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; screenUnlock();
+  } catch (e) { if (e.message === 'NOT_SIGNED_IN') { S.error = 'Please sign in to Dropbox again.'; return screenJoin(); } S.error = e.message; screenJoin(); }
+}
+async function ensureMember() {
+  const me = (sharedCfg().name || '').trim(); if (!me) return;
+  if ((S.data.people || []).some(p => p.name.toLowerCase() === me.toLowerCase())) return;
+  if ((S.data.people || []).length >= 5) { alert('This shared space already has 5 people, which is the limit. Ask the owner to make room.'); return lock(); }
+  try { await mutate(d => { d.people = d.people || []; if (d.people.length >= 5) throw new Error('This shared space already has 5 people.'); d.people.push({ name: me, joinedAt: Date.now() }); }); toast('Welcome, ' + me); } catch (e) { toast(e.message); }
+}
+function screenJoin() {
+  const cfg = sharedCfg(), signed = dbx.shared.isSignedIn(), key = dbx.sharedKey();
+  const k = h('input', { type: 'text', value: key, placeholder: 'App key of the shared Dropbox app', autocomplete: 'off', 'aria-label': 'Shared app key' });
+  const path = h('input', { type: 'text', value: cfg.path || '/Arthik Shared/arthik-shared.json', autocomplete: 'off', 'aria-label': 'Shared file path' });
+  const name = h('input', { type: 'text', value: cfg.name || '', placeholder: 'Your name (shown as “Added by”)', maxlength: 24, autocomplete: 'off', 'aria-label': 'Your name' });
+  const msg = h('div', { class: 'err', hidden: true }); const fail = m => { msg.textContent = m; msg.hidden = false; };
+  const go = h('button', { class: 'btn primary big' }, signed ? 'Open the shared space' : 'Sign in with Dropbox');
+  go.onclick = async () => {
+    msg.hidden = true;
+    if (!signed) { if (!k.value.trim()) return fail('Paste the app key you were given.'); dbx.setSharedKey(k.value); return dbx.shared.startSignIn().catch(e => fail(e.message)); }
+    if (!path.value.trim().startsWith('/')) return fail('The path must start with / , for example /Arthik Shared/arthik-shared.json');
+    if (!name.value.trim()) return fail('Enter your name.');
+    try { localStorage.setItem('arthik.shared', JSON.stringify({ path: path.value.trim(), name: name.value.trim() })); } catch {}
+    openShared();
+  };
+  mount(shell(card(h('div', { class: 'step' }, 'SHARED SPACE'), h('h1', null, 'Join a shared space'),
+    h('p', null, signed ? 'Signed in. Now say which shared file to open and who you are.' : 'The person who set up the household gives you an app key, a folder and a password. Sign in with your own Dropbox first.'),
+    S.error ? h('div', { class: 'err' }, S.error) : null,
+    signed ? h('div', null, h('label', null, 'Shared file (path in your Dropbox)'), path, h('label', null, 'Your name'), name) : h('div', null, h('label', null, 'App key'), k),
+    msg, go, signed ? h('button', { class: 'link', onclick: () => { dbx.shared.signOut(); screenJoin(); } }, 'Sign out of the shared Dropbox') : null,
+    h('button', { class: 'link', onclick: () => { S.error = ''; dbx.isSignedIn() ? openMine() : screenWelcome(); } }, 'Back'))));
+  S.error = '';
+}
+
 function screenBusy(msg) { mount(shell(card(h('p', { class: 'center-text' }, msg || 'Loading…')))); }
 
 function screenUnlock(note) {
@@ -97,20 +153,22 @@ function screenUnlock(note) {
     const r = await decrypt(S.enc, pw.value);
     if (!r.ok) { S.error = r.reason === 'wrong' ? 'That password is not correct.' : 'This file could not be read.'; return screenUnlock(); }
     try { S.data = JSON.parse(r.text); } catch { S.error = 'This file could not be read.'; return screenUnlock(); }
-    S.error = ''; S.pw = pw.value; S.bookIdx = 0; touch(); route(); autoPricesOnLogin();
+    S.error = ''; S.pw = pw.value; S.bookIdx = 0; touch(); route();
+    if (S.space === 'shared') ensureMember(); else { autoPricesOnLogin(); maybeSnapshot(); guideOnFirstRun(); }
   };
   const btn = h('button', { class: 'btn primary big', onclick: go }, 'Unlock');
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   mount(shell(card(
-    h('div', { class: 'step' }, 'STEP 2 OF 2'),
-    h('h1', null, 'Unlock your data'),
-    h('div', { class: 'meta' }, 'File: ', h('b', null, 'Apps/Arthik/arthik-data.json'), S.modified ? ' · saved ' + new Date(S.modified).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''),
+    h('div', { class: 'step' }, S.space === 'shared' ? 'SHARED SPACE' : 'STEP 2 OF 2'),
+    h('h1', null, S.space === 'shared' ? 'Open the shared space' : 'Unlock your data'),
+    h('div', { class: 'meta' }, 'File: ', h('b', null, S.space === 'shared' ? sharedCfg().path : 'Apps/Arthik/arthik-data.json'), S.modified ? ' · saved ' + new Date(S.modified).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''),
     S.offline ? h('div', { class: 'note' }, 'Dropbox could not be reached — showing your last saved copy.') : null,
     note ? h('div', { class: 'note' }, note) : null,
     errBox(),
-    h('label', { for: 'pw' }, 'Data password'), pw, btn,
+    h('label', { for: 'pw' }, S.space === 'shared' ? 'Shared space password' : 'Data password'), pw, btn,
     h('div', { class: 'small' }, 'The password never leaves your device. If it is forgotten, the file cannot be recovered. The app locks itself after 5 minutes of inactivity.'),
-    h('button', { class: 'link', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { dbx.signOut(); S.enc = null; screenWelcome(); } } }, 'Sign out of Dropbox'),
+    S.space === 'shared' && dbx.isSignedIn() ? h('button', { class: 'link', onclick: openMine }, 'Open my own data instead') : null,
+    h('button', { class: 'link', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { if (S.space === 'shared') { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} S.space = 'me'; if (dbx.isSignedIn()) return openMine(); } else dbx.signOut(); S.enc = null; screenWelcome(); } } }, 'Sign out of Dropbox'),
   )));
   setTimeout(() => pw.focus(), 50);
 }
@@ -386,9 +444,17 @@ function pageDashboard() {
       hidden() ? null : trend(book, c.netWorth)),
     h('section', { class: 'card alloc' }, d.svg, h('ul', { class: 'legend' }, d.parts.sort((a, b) => b.total - a.total).map(p => h('li', null, h('span', { class: 'sw', style: { background: p.color } }), `${p.label} ${(p.total / d.tot * 100).toFixed(1)}%`))))),
     healthCard(book, false),
-    h('h2', null, 'Categories'), h('div', { class: 'grid g3d' }, tiles),
+    h('div', { class: 'irow' }, h('h2', null, 'Categories'), canEdit() ? h('button', { class: 'btn primary', type: 'button', onclick: openAddAnything }, '+ Add new') : null), h('div', { class: 'grid g3d' }, tiles),
     comingUp(book),
     h('div', { class: 'small' }, 'Prices are the last ones saved. Use Refresh prices on Investments to update them.'));
+}
+
+// "+ Add new" on Wealth Home: every kind of item, even ones with nothing in them yet (their tile is hidden until the first item exists)
+const ADD_LIST = [['fd', 'Fixed deposit / NSC'], ['rd', 'Recurring deposit'], ['ppf', 'PPF account'], ['epf', 'EPF account'], ['nps', 'NPS'], ['apy', 'Atal Pension (APY)'], ['hold', 'Investment holding (stocks, funds, ETF…)'],
+  ['insurance', 'Insurance policy'], ['metal', 'Gold / silver'], ['asset', 'Property, vehicle or other asset'], ['bank', 'Bank balance'], ['receivable', 'Money I lent to someone'],
+  ['kametti', 'Kametti / committee'], ['liability', 'Money I owe (one payment)'], ['loan', 'Bank loan with EMIs'], ['card', 'Credit card'], ['rent', 'Rented property'], ['goal', 'Goal']];
+function openAddAnything() {
+  sheetForm('What do you want to add?', api => h('div', { class: 'stack' }, ADD_LIST.filter(([k]) => WSPEC[k]).map(([k, t]) => h('button', { type: 'button', class: 'btn big', onclick: () => { api.close(); openWealth(k, null); } }, t))));
 }
 
 // ---- sorting of cards (by opening date by default) ----
@@ -450,7 +516,9 @@ function itemCard(it, key, look, pick) {
     h('div', { class: 'irow' }, h('div', { class: 'iname' }, cdef ? h('img', { class: 'iill', src: 'icons/ill/' + cdef.ill + '.svg', alt: '', width: 36, height: 36 }) : null, it.name, wPill(it.src)), h('div', { class: 'ival' }, money(it.value))),
     it.sub ? h('div', { class: 'isub' }, it.sub) : null,
     openDate(it) && ['new', 'old'].includes(sortMode) ? h('div', { class: 'iline dim' }, 'Opened ' + fmtDate(openDate(it))) : null,
-    (it.lines || []).map(l => h('div', { class: 'iline' }, l)));
+    (it.lines || []).map(l => h('div', { class: 'iline' }, l)),
+    S.space === 'shared' && it.src && it.src.addedBy ? h('div', { class: 'iline dim' }, 'Added by ' + it.src.addedBy) : null,
+    ed && (key === 'ppf' || key === 'epf') ? h('div', { class: 'actions', style: { marginTop: '8px' } }, h('button', { type: 'button', class: 'btn', onclick: ev => { ev.stopPropagation(); openPfWithdraw(key, it); } }, '− Withdraw')) : null);
 }
 
 // "Last updated" line shown at the top of Investments and Gold & Silver.
@@ -834,10 +902,12 @@ function txRow(t, c) {
   const title = t.type === 'TRANSFER' ? `${a ? a.name : '?'} → ${to ? to.name : '?'}${t.note ? ' · ' + t.note : ''}` : (cat ? cat.name : 'Uncategorised') + (t.note ? ' · ' + t.note : '') + mode;
   const dot = t.type === 'TRANSFER' ? 'var(--pri)' : (cat ? catColors(c)[cat.localId] : 'var(--line2)');
   const ed = canEdit() && !t.__ro;
-  return h('div', { class: 'tx soft' + (ed ? ' clk' : ''), style: { '--tc': dot }, role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openEntry(t) : null, onkeydown: ed ? e => { if (e.key === 'Enter') openEntry(t); } : null },
+  const el = h('div', { class: 'tx soft' + (ed ? ' clk' : ''), style: { '--tc': dot }, role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openEntry(t) : null, onkeydown: ed ? e => { if (e.key === 'Enter') openEntry(t); } : null },
     h('span', { class: 'txpic', 'aria-hidden': 'true' }, catPic(cat && cat.name, t.type)),
     h('div', { class: 'txm' }, h('div', { class: 'txt' }, title, h('span', { class: 'ttag ' + ty.cls }, ty.label), t.settle ? h('span', { class: 'ttag ' + (t.settle.paid ? '' : t.settle.kind === 'I_OWE' ? 'down' : 'blue') }, (t.settle.kind === 'I_OWE' ? 'I owe ' : 'Owed by ') + t.settle.person + (t.settle.paid ? ' · settled' : '')) : null), h('div', { class: 'isub' }, dayLabel(t.occurredAt))),
     h('div', { class: 'txa ' + ty.cls }, ty.sign + money(t.amount)));
+  if (S.space === 'shared' && t.addedBy) { const m = el.querySelector('.txm'); if (m) m.append(h('div', { class: 'small' }, 'Added by ' + t.addedBy)); }
+  return el;
 }
 
 const sentence = x => { const t = String(x || '').replace(/_/g, ' ').trim().toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
@@ -846,7 +916,7 @@ const accType = a => { const ty = sentence(a.type); return ty && ty.replace(/\s/
 
 // ---------- small helpers: backup age, install hint, due pills ----------
 function backupBanner() {
-  if (canEdit()) {   // nudge: no full backup downloaded for 14 days (or never)
+  if (canEdit() && S.space !== 'shared') {   // nudge: no full backup downloaded for 14 days (or never)
     const last = S.data && (S.data.lastBackupAt || 0); let snooze = 0; try { snooze = +localStorage.getItem('arthik.backupsnooze') || 0; } catch {}
     const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
     if ((last && days < 14) || Date.now() < snooze || !S.data || !activeBooks(S.data).length) return null;
@@ -879,24 +949,29 @@ function duePill(a, c) {
 const monthLabel = (off) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + off, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }); };
 
 // ---------- editing: safe saving ----------
-const canEdit = () => !!(S.data && S.enc && S.pw && !S.offline && dbx.isSignedIn());
+const canEdit = () => !!(S.data && S.enc && S.pw && !S.offline && cl().isSignedIn());
 let saving = false;
 // Applies fn to the data and saves it. If the file in Dropbox changed on another device meanwhile,
 // it re-reads the newest file, applies the same change again on top of it, and retries - nothing is overwritten.
+const NO_STAMP = new Set(['accounts', 'categories', 'budgets', 'recurringRules', 'netWorthSnapshots', 'people', 'rateHistory']);
+function stampAdded(d) {   // in a shared space every new entry / item remembers who added it
+  if (S.space !== 'shared') return; const who = sharedCfg().name || 'Someone';
+  for (const b of d.books || []) for (const [k, v] of Object.entries(b)) if (Array.isArray(v) && !NO_STAMP.has(k)) for (const x of v) if (x && typeof x === 'object' && !Array.isArray(x) && !x.addedBy) x.addedBy = who;
+}
 async function mutate(fn) {
   if (saving) throw new Error('Another save is still running. Try again in a moment.');
   saving = true;
   let base = JSON.stringify(S.data);   // the last copy we know is saved; used to undo if saving fails
   try {
     for (let i = 0; i < 4; i++) {
-      fn(S.data);
+      fn(S.data); stampAdded(S.data);
       const text = await encrypt(JSON.stringify(S.data), S.pw);
       try {
-        const r = await dbx.upload(text, S.rev);
+        const r = await cl().upload(text, S.rev);
         S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null; return;
       } catch (e) {
         if (e.message !== 'CONFLICT') throw e;
-        const f = await dbx.download(); if (!f) throw new Error('The file was removed from Dropbox. Nothing was saved.');
+        const f = await cl().download(); if (!f) throw new Error('The file was removed from Dropbox. Nothing was saved.');
         const d = await decrypt(f.text, S.pw);
         if (!d.ok) throw new Error('The password was changed on another device. Lock and unlock with the new password. Nothing was saved.');
         S.data = JSON.parse(d.text); S.enc = f.text; S.rev = f.rev; S.modified = f.modified; base = d.text; view.cache = null;
@@ -1209,7 +1284,10 @@ const WSPEC = {
       { k: '_note', t: 'note', text: s => s._auto ? 'Chosen for you: ' + fdAutoWhy(s) + ' You can change it.' : '' },
       F.chips('compoundingFrequency', 'Compounds', COMPOUND, { show: s => s.interestType === 'COMPOUND' && s.payoutMode !== 'PAYOUT' }),
       F.chips('payoutFrequency', 'Paid out', COMPOUND.slice(0, 3), { show: s => s.payoutMode === 'PAYOUT' }),
+      F.chips('_link', 'When interest is paid out, also add it as income to (optional)', () => [['', 'Nowhere'], ...(S.data.books || []).filter(b => b.bookType === 'EXPENSE' && !b.isArchived).flatMap(b => (b.accounts || []).filter(a => !a.isArchived).map(a => [b.name + '||' + a.name, a.name + ' · ' + b.name]))], { show: s => s.payoutMode === 'PAYOUT' }),
       F.chips('autoRenewMode', 'On maturity', [['DISABLED', 'Do nothing'], ['PRINCIPAL_ONLY', 'Renew principal'], ['PRINCIPAL_PLUS_INTEREST', 'Renew with interest']]) ],
+    pre: st => { st._link = st.linkedAccount ? st.linkedAccount.bookName + '||' + st.linkedAccount.accountName : ''; },
+    post: rec => { const [bn, an] = String(rec._link || '').split('||'); rec.linkedAccount = rec.payoutMode === 'PAYOUT' && rec._link && an ? { bookName: bn, accountName: an } : null; delete rec._link; },
     make: () => ({ kind: 'FD', name: '', bankName: '', accountOrCertificateNumber: '', principalAmount: '', startDate: Date.now(), interestRate: '', tenureMonths: '', tenureExtraDays: 0, interestType: 'COMPOUND', compoundingFrequency: 'QUARTERLY', payoutMode: 'CUMULATIVE', payoutFrequency: 'MONTHLY', autoRenewMode: 'DISABLED', lastInterestPayoutAt: null, isArchived: false }) },
   rd: { arr: 'recurringDeposits', nameKey: 'name', autoName: ['bankName', 'accountOrCertificateNumber'], autoHint: 'the bank name or the account number', noun: 'RD', fields: [
       F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account no.'),
@@ -1220,6 +1298,8 @@ const WSPEC = {
     make: () => ({ name: '', bankName: '', accountOrCertificateNumber: '', monthlyInstallment: '', startDate: Date.now(), interestRate: '', tenureMonths: '', compoundingFrequency: 'QUARTERLY', autoRenewMode: 'DISABLED', installments: [], isArchived: false }) },
   ppf: { arr: 'ppfAccounts', nameKey: 'name', autoName: ['bankOrPostOfficeName', 'accountNumber'], autoHint: 'the bank / post office name or the account number', noun: 'PPF account', fields: [
       F.pick('bankOrPostOfficeName', 'Bank / post office name', 'bank'), F.text('accountNumber', 'Account no.'), F.date('accountOpenDate', 'Account opened on', { req: 1 }) ],
+    extra: (st, paint, api, isEdit, src) => ppfTransferPanel(st, src),
+    after: (b, tgt, st) => ppfTransferApply(b, tgt, st),
     entries: { key: 'deposits', label: 'Deposits, interest and withdrawals', dateKey: 'depositDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'type', types: [['DEPOSIT', 'Deposit'], ['INTEREST', 'Interest credited'], ['DEDUCTION', 'Withdrawal']] },
     make: () => ({ name: '', bankOrPostOfficeName: '', accountNumber: '', accountOpenDate: Date.now(), deposits: [], isArchived: false }) },
   epf: { arr: 'epfAccounts', nameKey: 'name', autoName: ['companyName', 'pfAccountNumber'], autoHint: 'the company name or the PF account number', noun: 'EPF account', fields: [
@@ -1228,7 +1308,10 @@ const WSPEC = {
     pre: st => { st._day = st.recurringDepositDate ? String(new Date(st.recurringDepositDate).getDate()) : ''; },
     check: rec => rec._day != null && (rec._day < 1 || rec._day > 31) ? 'The day of month must be between 1 and 31.' : '',
     post: rec => { if (rec._day) { const n = new Date(), d = new Date(n.getFullYear(), n.getMonth(), 1, 12); d.setDate(Math.min(rec._day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); rec.recurringDepositDate = d.getTime(); } else rec.recurringDepositDate = null; delete rec._day; },
-    entries: { key: 'contributions', label: 'Contributions', dateKey: 'contributionDate', amtLabel: 'Amount', addLabel: 'Add contribution', typeKey: 'tileType', types: [['EMPLOYEE_EMPLOYER', 'Employee + employer'], ['PENSION', 'Pension']], extra: { isTransfer: false } },
+    entries: { key: 'contributions', label: 'Contributions', dateKey: 'contributionDate', amtLabel: 'Amount', addLabel: 'Add contribution', typeKey: 'tileType', types: [['EMPLOYEE_EMPLOYER', 'Employee + employer'], ['PENSION', 'Pension'], ['INTEREST', 'Interest credited'], ['WITHDRAWAL', 'Withdrawal']], extra: { isTransfer: false },
+      help: 'Withdrawals and interest apply to the employee + employer balance only.' },
+    extra: (st, paint, api, isEdit, src) => epfTransferPanel(st, src),
+    after: (b, tgt, st) => epfTransferApply(b, tgt, st),
     make: () => ({ name: '', companyName: '', uan: '', pfAccountNumber: '', accountOpenDate: Date.now(), monthlyEeContribution: null, monthlyPensionContribution: null, recurringDepositDate: null, contributions: [], isArchived: false }) },
   bank: { arr: 'bankBalances', nameKey: 'bankName', noun: 'bank balance', fields: [
       F.pick('bankName', 'Bank name', 'bank', { req: 1 }), F.text('accountDetails', 'Account details (optional)', { ph: 'e.g. xx1234' }), F.num('currentBalance', 'Current balance', { req: 1, rs: 1, zero: 1 }) ],
@@ -1301,6 +1384,27 @@ Object.assign(WSPEC, {
 const ASSET_T = [['REAL_ESTATE', 'Real estate'], ['VEHICLE', 'Vehicle'], ['OTHER', 'Other']];
 const LIAB_T = [['HOME_LOAN', 'Home loan'], ['CAR_LOAN', 'Car loan'], ['PERSONAL_LOAN', 'Personal loan'], ['OTHER', 'Other']];
 const withCur = (list, k) => st => st[k] && !list.some(o => o[0] === st[k]) ? [...list, [st[k], assetLabel(st[k])]] : list;
+// Loan prepayment: type an amount, see months and interest saved before applying (applies to the form; Save changes stores it).
+const ppState = { open: false, amt: '', date: '', reduce: true };
+function prepayPanel(st, repaint) {
+  const unpaid = (st.payments || []).filter(p => !p.isPaid && !p.isPrepayment); if (!unpaid.length) return null;
+  if (!ppState.open) return h('button', { class: 'btn', type: 'button', style: { margin: '10px 0' }, onclick: () => { ppState.open = true; ppState.amt = ''; ppState.date = dstr(Date.now()); repaint(); } }, '＋ Add prepayment (pay extra, save interest)');
+  const rate = parseFloat(String(st.annualInterestRatePercent).replace(/,/g, '')) || 0, bal = unpaid[0].openingBalance;
+  const prev = h('div'), apply = h('button', { class: 'btn primary', type: 'button' }, 'Apply'); let res = null;
+  const upd = () => { const amt = parseFloat(String(ppState.amt).replace(/,/g, '')), ok = amt > 0 && amt <= bal + 0.5;
+    res = amt > 0 ? loanPrepay(st.payments, amt, ppState.date ? tsOf(ppState.date) : Date.now(), ppState.reduce, rate) : null; apply.disabled = !ok || !res;
+    prev.replaceChildren(!(amt > 0) ? h('p', { class: 'small' }, 'Outstanding principal now ' + money(bal) + '. Enter an amount to see the effect.') : amt > bal + 0.5 ? h('p', { class: 'err' }, 'That is more than the outstanding ' + money(bal) + '.')
+      : h('div', { class: 'okbox' }, res.closes ? h('b', null, 'This closes the loan.') : h('b', null, ppState.reduce ? 'Same EMI ' + money(res.firstEmi) + ', ' + res.months + ' months left instead of ' + res.monthsBefore : 'New EMI ' + money(res.firstEmi) + ' for the same ' + res.months + ' months'),
+        h('div', { class: 'small' }, 'Interest still to pay: ' + money(res.interestLeftBefore) + ' → ' + money(res.interestLeftAfter) + ' · you save ' + money(res.saved)))); };
+  apply.onclick = () => { if (!res) return; st.payments = res.payments; ppState.open = false; repaint(); };
+  const box = h('div', { class: 'item', style: { margin: '10px 0' } }, h('div', { class: 'flbl' }, 'Prepayment amount'),
+    h('input', { type: 'text', inputmode: 'decimal', value: ppState.amt, placeholder: 'Extra amount you will pay now', 'aria-label': 'Prepayment amount', autocomplete: 'off', oninput: e => { ppState.amt = e.target.value; upd(); } }),
+    h('div', { class: 'flbl' }, 'Date'), h('input', { type: 'date', value: ppState.date, 'aria-label': 'Prepayment date', onchange: e => { ppState.date = e.target.value; upd(); } }),
+    h('div', { class: 'flbl' }, 'After this prepayment'), chipRow([[true, 'Shorter tenure'], [false, 'Lower EMI']], () => ppState.reduce, v => { ppState.reduce = v; upd(); }), prev,
+    h('div', { class: 'actions' }, apply, h('button', { class: 'btn ghost', type: 'button', onclick: () => { ppState.open = false; repaint(); } }, 'Cancel')),
+    h('p', { class: 'small' }, 'Apply updates the schedule here. Then press Save changes to keep it.'));
+  upd(); return box;
+}
 const loanChanged = (a, b) => ['principal', 'annualInterestRatePercent', 'tenureMonths'].some(k => a[k] !== b[k]) || dstr(a.startDate) !== dstr(b.startDate);
 const loanNums = s => ({ p: parseFloat(String(s.principal).replace(/,/g, '')), r: parseFloat(String(s.annualInterestRatePercent).replace(/,/g, '')) || 0, n: parseInt(s.tenureMonths, 10) });
 Object.assign(WSPEC, {
@@ -1308,10 +1412,15 @@ Object.assign(WSPEC, {
       F.text('name', 'Name', { req: 1, ph: 'e.g. Flat in Pune, Honda City' }), F.chips('assetType', 'Type', null, { }), F.num('currentValue', 'Current value', { req: 1, rs: 1, zero: 1 }) ],
     post: rec => { rec.lastUpdatedByUserAt = Date.now(); },
     make: () => ({ name: '', assetType: 'REAL_ESTATE', currentValue: '', lastUpdatedByUserAt: Date.now(), isArchived: false }) },
-  receivable: { arr: 'wealthReceivables', nameKey: 'personName', noun: 'money owed to you', fields: [
-      F.text('personName', 'Who owes you', { req: 1, ph: 'e.g. Rahul' }), F.text('note', 'Note (optional)', { ph: 'e.g. loan, deposit' }), F.num('currentAmount', 'Amount still to receive', { req: 1, rs: 1, zero: 1 }) ],
-    post: rec => { rec.lastUpdatedAt = Date.now(); },
-    make: () => ({ personName: '', note: '', currentAmount: '', lastUpdatedAt: Date.now(), isArchived: false }) },
+  receivable: { arr: 'wealthReceivables', nameKey: 'personName', noun: 'money lent / owed to you', fields: [
+      F.text('personName', 'Who owes you', { req: 1, ph: 'e.g. Rahul' }), F.text('note', 'Note (optional)', { ph: 'e.g. loan, deposit' }),
+      F.num('originalAmount', 'Amount lent (optional)', { nullable: 1, rs: 1 }), F.num('currentAmount', 'Amount still to receive', { req: 1, rs: 1, zero: 1 }),
+      F.num('monthlyInstallment', 'Monthly instalment (optional)', { nullable: 1, rs: 1 }), F.date('nextDueDate', 'Next instalment due on (optional)', { opt: 1 }) ],
+    entries: { key: 'repayments', label: 'Repayments received', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add repayment' },
+    post: rec => { rec.lastUpdatedAt = Date.now(); const lent = +rec.originalAmount;   // if the amount lent is known, the balance is lent minus everything repaid
+      if (lent > 0 && Array.isArray(rec.repayments)) rec.currentAmount = Math.max(0, Math.round((lent - rec.repayments.reduce((s, x) => s + (+x.amount || 0), 0)) * 100) / 100);
+      if (!(rec.monthlyInstallment > 0) || !(rec.currentAmount > 0)) rec.nextDueDate = rec.currentAmount > 0 ? rec.nextDueDate : null; },
+    make: () => ({ uid: newUid(), personName: '', note: '', originalAmount: null, currentAmount: '', monthlyInstallment: null, nextDueDate: null, repayments: [], lastUpdatedAt: Date.now(), isArchived: false }) },
   kametti: { arr: 'kamettiAccounts', nameKey: 'name', noun: 'Kametti', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Kametti A' }), F.num('monthlyAmount', 'Monthly amount', { req: 1, min: 0.01, rs: 1 }), F.num('totalMonths', 'Total months', { req: 1, int: 1, min: 1 }), F.date('startDate', 'Started on', { req: 1 }) ],
     entries: { key: 'entries', label: 'Deposits and payout', dateKey: 'entryDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'isWon', types: [['false', 'Deposit'], ['true', 'Won (pot received)']],
@@ -1356,8 +1465,10 @@ Object.assign(WSPEC, {
       const pays = st.payments, unpaid = pays.filter(p => !p.isPaid && !p.isPrepayment), paidN = pays.filter(p => p.isPaid).length;
       const showAll = st._all, rows = (showAll ? pays : unpaid.slice(0, 6));
       return h('div', null, h('div', { class: 'flbl' }, `EMIs: ${paidN} of ${pays.length} paid`),
-        h('div', { class: 'erows' }, rows.map(p => h('div', { class: 'erow' }, h('span', null, '#' + p.installmentNumber + ' · ' + fmtDate(p.dueDate)), h('b', null, money(p.emiAmount)),
+        h('div', { class: 'erows' }, rows.map(p => p.isPrepayment ? h('div', { class: 'erow' }, h('span', null, 'Prepayment · ' + fmtDate(p.dueDate) + ' · ' + (p.prepaymentReduceTenure ? 'shorter tenure' : 'lower EMI')), h('b', null, money(p.emiAmount)))
+          : h('div', { class: 'erow' }, h('span', null, '#' + p.installmentNumber + ' · ' + fmtDate(p.dueDate)), h('b', null, money(p.emiAmount)),
           h('button', { class: 'btn' + (p.isPaid ? ' ghost' : ''), type: 'button', onclick: () => { p.isPaid = !p.isPaid; p.paidDate = p.isPaid ? Date.now() : null; repaint(); } }, p.isPaid ? 'Paid ✓ (undo)' : 'Mark paid')))),
+        prepayPanel(st, repaint),
         pays.length > rows.length || showAll ? h('button', { class: 'link', type: 'button', onclick: () => { st._all = !st._all; repaint(); } }, showAll ? 'Show fewer' : 'Show all ' + pays.length + ' EMIs') : null);
     },
     make: () => ({ name: '', lenderName: '', principal: '', annualInterestRatePercent: '', tenureMonths: '', startDate: Date.now(), emiAmount: 0, payments: [], isArchived: false }) },
@@ -1469,7 +1580,7 @@ function openWealth(key, it, preset) {
         w._done = true; const node = renderField(f); w.replaceChildren(...(node ? [node] : []));
       });
       if (spec.autoName) { updPrev(); if (!prev.parentNode) { let li = 0; spec.fields.forEach((f, ix) => { if (spec.autoName.includes(f.k)) li = ix; }); wraps[li].after(prev); } }
-      if (spec.extra) { const xn = spec.extra(st, paint, api, isEdit); extraBox.replaceChildren(...(xn ? [xn] : [])); }
+      if (spec.extra) { const xn = spec.extra(st, paint, api, isEdit, src); extraBox.replaceChildren(...(xn ? [xn] : [])); }
       if (ent) {
         const sorted = ents.map((e, i) => ({ e, i })).sort((a, b) => b.e[ent.dateKey] - a.e[ent.dateKey]);
         const dIn = h('input', { type: 'date', value: ne.date, 'aria-label': 'Date', oninput: e => { ne.date = e.target.value; } });
@@ -1522,6 +1633,7 @@ function openWealth(key, it, preset) {
         if (isEdit) { tgt = b[spec.arr][idx0]; if (!tgt || idOf(tgt) !== origName || tgt.isArchived) tgt = b[spec.arr].find(x => idOf(x) === origName && !x.isArchived); if (!tgt) throw new Error('This item was changed or removed on another device.'); }
         else { tgt = spec.make(); b[spec.arr].push(tgt); }
         Object.assign(tgt, rec);
+        if (spec.after) spec.after(b, tgt, st, d);
         if (canGoal && (gl.sel !== gl0 || (isEdit && origName !== idOf(tgt)))) {
           const ty = key === 'hold' ? (tgt.kind === 'MF' ? 'MUTUAL_FUND' : 'DEMAT') : gType, nm = key === 'hold' ? tgt.name : idOf(tgt); b.goals = b.goals || [];
           b.goals.forEach(g => { g.linkedAssets = (g.linkedAssets || []).filter(l => !(l.type === ty && (l.name === origName || l.name === nm))); });
@@ -1549,14 +1661,101 @@ function openWealth(key, it, preset) {
     return h('div', null, fieldsBox, extraBox, entBox, canGoal ? goalBox : null, spec.noNW ? null : toggleRow('Count in Net Worth', () => !st.excludeFromNetWorth, v => { st.excludeFromNetWorth = !v; }), h('div', { class: 'actions' }, save, extra));
   });
 }
+// ---- PPF: move the balance of an old account into this one ----
+const ppfRates = () => (S.data.rateHistory || []).filter(r => r.instrument === 'PPF');
+function ppfMoveValue(s) { const dep = (s.deposits || []).filter(d => d.type !== 'INTEREST').map(d => [d.depositDate, ppfAmt(d)]); return Math.round(ppfEpfValue(dep, ppfRates(), Date.now(), true) * 100) / 100; }
+function ppfTransferPanel(st, src) {
+  const book = currentBook();
+  const cands = (book.ppfAccounts || []).filter(a => !a.isArchived && !(src && a.name === src.name)); if (!cands.length) return null;
+  const xf = st._xf = st._xf || { src: '', keepDate: true };
+  const s = cands.find(a => a.name === xf.src);
+  const box = h('div', { class: 'card2' }, h('div', { class: 'flbl' }, 'Moving from an old PPF account? (optional)'),
+    h('select', { 'aria-label': 'Transfer from', onchange: e => { xf.src = e.target.value; e.target.closest('.card2').replaceWith(ppfTransferPanel(st, src)); } },
+      h('option', { value: '' }, 'No transfer'), cands.map(a => h('option', { value: a.name, selected: a.name === xf.src }, a.name))));
+  if (s) box.append(h('div', { class: 'okbox' }, 'Balance to move: ', h('b', null, money(ppfMoveValue(s))), ' (with interest so far)'),
+    toggleRow('Keep the old account’s opening date (' + fmtDate(s.accountOpenDate) + ')', () => xf.keepDate, x => { xf.keepDate = x; }),
+    h('div', { class: 'small' }, 'Happens when you press Save. The move is not counted as a new deposit towards the yearly limit, and the old account is hidden so nothing is counted twice.'));
+  return box;
+}
+function ppfTransferApply(b, tgt, st) {
+  const xf = st._xf; if (!xf || !xf.src) return;
+  const s = (b.ppfAccounts || []).find(a => a.name === xf.src && !a.isArchived); if (!s || s === tgt) throw new Error('The old account was not found any more.');
+  const v = ppfMoveValue(s); tgt.deposits = tgt.deposits || [];
+  if (v > 0) tgt.deposits.push({ amount: v, depositDate: Date.now(), type: 'DEPOSIT', isTransfer: true, note: 'Transfer from ' + s.name });
+  if (xf.keepDate && s.accountOpenDate) tgt.accountOpenDate = s.accountOpenDate;
+  s.isArchived = true; s.transferredTo = tgt.name;
+}
+
+// ---- PPF / EPF: quick withdrawal from the account card ----
+function openPfWithdraw(key, it) {
+  const isP = key === 'ppf', arr = isP ? 'ppfAccounts' : 'epfAccounts', name = it.src.name;
+  sheetForm('Withdraw from ' + name, api => {
+    const st = { amt: '', date: dstr(Date.now()), note: '' };
+    const amt = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Amount withdrawn', autocomplete: 'off', 'aria-label': 'Amount withdrawn', oninput: e => { st.amt = e.target.value.replace(/,/g, ''); } });
+    const date = h('input', { type: 'date', value: st.date, 'aria-label': 'Date', oninput: e => { st.date = e.target.value; } });
+    const note = h('input', { type: 'text', placeholder: 'Note (optional)', maxlength: 60, 'aria-label': 'Note', oninput: e => { st.note = e.target.value; } });
+    const save = h('button', { type: 'button', class: 'btn primary big' }, 'Record withdrawal');
+    save.onclick = () => {
+      const v = Math.round(parseFloat(st.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter an amount above zero.'); if (!st.date) return api.fail('Choose the date.');
+      if (v > it.value + 0.5) return api.fail('That is more than the balance (' + money(it.value) + ').');
+      api.run(save, 'Saving…', () => mutateWealth(b => { const a = (b[arr] || []).find(x => x.name === name && !x.isArchived); if (!a) throw new Error('This account was not found any more.');
+        if (isP) (a.deposits = a.deposits || []).push({ amount: -v, depositDate: tsOf(st.date), type: 'DEDUCTION', note: st.note || 'Withdrawal' });
+        else (a.contributions = a.contributions || []).push({ amount: v, contributionDate: tsOf(st.date), tileType: 'WITHDRAWAL', isTransfer: false, note: st.note || 'Withdrawal' }); })).then(ok => ok && toast('Withdrawal recorded ✓'));
+    };
+    return h('div', null, h('p', { class: 'small' }, 'Balance now ' + money(it.value) + '. ' + (isP ? '' : 'Applies to the employee + employer balance. ') + 'Interest from the next month is worked out on the lower balance.'), amt, date, note, h('div', { class: 'actions' }, save));
+  });
+}
+
+// ---- EPF: move the balance of an old account into this one ----
+const epfRates = () => (S.data.rateHistory || []).filter(r => r.instrument === 'EPF');
+function epfMoveValues(s) {
+  const P = epfParts(s.contributions || []);
+  return { ee: s.eeTransferredOut ? null : Math.round(ppfEpfValue(P.pairs, epfRates(), Date.now()) * 100) / 100, pen: s.pensionTransferredOut ? null : P.pension };
+}
+function epfTransferPanel(st, src) {
+  const book = currentBook();
+  const cands = (book.epfAccounts || []).filter(a => !a.isArchived && !(src && a.name === src.name) && !(a.eeTransferredOut && a.pensionTransferredOut));
+  if (!cands.length) return null;
+  const xf = st._xf = st._xf || { src: '', ee: true, pen: true };
+  const s = cands.find(a => a.name === xf.src);
+  const box = h('div', { class: 'card2' }, h('div', { class: 'flbl' }, 'Moving from an old PF account? (optional)'),
+    h('select', { 'aria-label': 'Transfer from', onchange: e => { xf.src = e.target.value; xf.ee = true; xf.pen = true; const n = e.target.closest('.card2'); n.replaceWith(epfTransferPanel(st, src)); } },
+      h('option', { value: '' }, 'No transfer'), cands.map(a => h('option', { value: a.name, selected: a.name === xf.src }, a.name))));
+  if (s) {
+    const v = epfMoveValues(s);
+    box.append(
+      v.ee == null ? h('div', { class: 'small' }, 'Employee + employer balance already moved.') : toggleRow('Move employee + employer balance · ' + money(v.ee) + ' (with interest so far)', () => xf.ee, x => { xf.ee = x; }),
+      v.pen == null ? h('div', { class: 'small' }, 'Pension already moved.') : toggleRow('Move pension · ' + money(v.pen), () => xf.pen, x => { xf.pen = x; }),
+      h('div', { class: 'small' }, 'This happens when you press Save. The old account then shows these amounts as moved (no double counting) and is hidden once both are moved. Pension often arrives later: move it now or come back and do it later.'));
+  }
+  return box;
+}
+function epfTransferApply(b, tgt, st) {
+  const xf = st._xf; if (!xf || !xf.src) return;
+  const s = (b.epfAccounts || []).find(a => a.name === xf.src && !a.isArchived); if (!s || s === tgt) throw new Error('The old account was not found any more.');
+  const v = epfMoveValues(s), now = Date.now(); tgt.contributions = tgt.contributions || [];
+  if (xf.ee && v.ee != null) { if (v.ee > 0) tgt.contributions.push({ amount: v.ee, contributionDate: now, tileType: 'EMPLOYEE_EMPLOYER', isTransfer: true, note: 'Transfer from ' + s.name }); s.eeTransferredOut = true; }
+  if (xf.pen && v.pen != null) { if (v.pen > 0) tgt.contributions.push({ amount: v.pen, contributionDate: now, tileType: 'PENSION', isTransfer: true, note: 'Transfer from ' + s.name }); s.pensionTransferredOut = true; }
+  if (s.eeTransferredOut && s.pensionTransferredOut) { s.isArchived = true; s.transferredTo = tgt.name; }
+}
+
 function openCash() {
-  const book = currentBook(), st = { amt: String(book.cashInHand || 0), ex: !!book.cashExcludedFromNetWorth };
+  const book = currentBook(), prev = Math.round((+book.cashInHand || 0) * 100) / 100, st = { amt: '', mode: 'ADD', ex: !!book.cashExcludedFromNetWorth };
   sheetForm('Cash in hand', api => {
-    const amt = h('input', { type: 'text', inputmode: 'decimal', class: 'amt', value: st.amt, 'aria-label': 'Cash in hand', autocomplete: 'off', oninput: e => { st.amt = e.target.value; } });
+    const num = () => { const s = String(st.amt).replace(/,/g, '').trim(); if (!s) return 0; const v = parseFloat(s); return isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : NaN; };
+    const after = () => { const v = num(); return isNaN(v) ? NaN : Math.round((prev + (st.mode === 'ADD' ? v : -v)) * 100) / 100; };
+    const amt = h('input', { type: 'text', inputmode: 'decimal', class: 'amt', value: '', placeholder: '0', 'aria-label': 'Amount to add or subtract', autocomplete: 'off', oninput: e => { st.amt = e.target.value; paint(); } });
+    const prevBox = h('div', { class: 'cashline' }), mode = h('div', null), pv = h('div', { class: 'cashline big' });
     const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save');
-    save.onclick = () => { const v = parseFloat(String(st.amt).replace(/,/g, '')); if (!isFinite(v) || v < 0) return api.fail('Enter the cash you have as a number (0 or more).');
-      api.run(save, 'Saving…', () => mutateWealth(b => { b.cashInHand = Math.round(v * 100) / 100; if (st.ex) b.cashExcludedFromNetWorth = true; else delete b.cashExcludedFromNetWorth; })).then(ok => ok && toast('Cash updated ✓')); };
-    return h('div', null, h('div', { class: 'flbl' }, 'Amount of cash you have'), amt, toggleRow('Count in Net Worth', () => !st.ex, v => { st.ex = !v; }), h('div', { class: 'actions' }, save));
+    const paint = () => { const n = after(), bad = isNaN(n) || n < 0;
+      mode.replaceChildren(chipRow([['ADD', '＋ Add'], ['SUB', '－ Subtract']], () => st.mode, v => { st.mode = v; paint(); }, v => v === 'ADD' ? '#16A34A' : '#DC2626'));
+      pv.replaceChildren(h('span', null, 'Balance after'), h('b', { class: bad ? 'down' : (n > prev ? 'up' : n < prev ? 'down' : '') }, isNaN(n) ? '—' : money(n)));
+      save.disabled = bad; };
+    prevBox.append(h('span', null, 'Previous balance'), h('b', null, money(prev)));
+    save.onclick = () => { const n = after(); if (isNaN(n)) return api.fail('Enter the amount as a number.'); if (n < 0) return api.fail('You cannot subtract more than the cash you have (' + money(prev) + ').');
+      api.run(save, 'Saving…', () => mutateWealth(b => { b.cashInHand = n; if (st.ex) b.cashExcludedFromNetWorth = true; else delete b.cashExcludedFromNetWorth; })).then(ok => ok && toast('Cash updated ✓ ' + money(n))); };
+    paint();
+    return h('div', null, prevBox, h('div', { class: 'flbl' }, 'Amount to add or subtract'), amt, mode, pv, toggleRow('Count in Net Worth', () => !st.ex, v => { st.ex = !v; }), h('div', { class: 'actions' }, save));
   });
 }
 // "Owed to me" (I paid for someone) and "I owe" (someone paid for me): tied to the entry, settled with Mark as paid (no new accounting entry)
@@ -1599,7 +1798,12 @@ function settleBox(c) {
   const tile = (t, kind) => h('div', { class: 'item acc' + (ed ? ' clk' : ''), 'data-deco': 'recv', style: { '--acc': kind === 'I_OWE' ? '#EF4444' : '#22C55E' }, role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openEntry(t) : null, onkeydown: ed ? e => { if (e.key === 'Enter') openEntry(t); } : null },
     h('div', { class: 'irow' }, h('div', { class: 'iname' }, h('button', { type: 'button', class: 'link plink', title: 'See everything with ' + t.settle.person, onclick: e => { e.stopPropagation(); openPerson(t.settle.person); } }, t.settle.person)), h('div', { class: 'ival' }, money(t.amount))),
     h('div', { class: 'isub' }, [(c.cat[t.categoryLocalId] || {}).name, t.note, fmtDate(t.occurredAt)].filter(Boolean).join(' · ')), ed ? h('div', { class: 'iline dim' }, 'Tap to open the entry and mark it paid') : null);
-  const blk = (title, list, kind, extra) => list.length || (extra && extra.length) ? h('div', null, h('h2', null, title + ' · ' + money(sum(list) + (extra || []).reduce((x, r) => x + r.amount, 0))), h('div', { class: 'list' }, list.map(t => tile(t, kind)),
+  const groupBy = list => { const out = []; list.forEach(t => { const g = out.find(x => sameName(x.name, t.settle.person)); if (g) g.rows.push(t); else out.push({ name: t.settle.person, rows: [t] }); }); return out; };
+  const gtile = (g, kind) => h('div', { class: 'item acc clk', 'data-deco': 'recv', style: { '--acc': kind === 'I_OWE' ? '#EF4444' : '#22C55E' }, role: 'button', tabindex: 0, onclick: () => openPerson(g.name), onkeydown: e => { if (e.key === 'Enter') openPerson(g.name); } },
+    h('div', { class: 'irow' }, h('div', { class: 'iname' }, g.name, h('span', { class: 'ttag' }, g.rows.length + ' entries')), h('div', { class: 'ival' }, money(sum(g.rows)))),
+    h('div', { class: 'isub' }, g.rows.slice(0, 3).map(t => [(c.cat[t.categoryLocalId] || {}).name, t.note].filter(Boolean).join(' · ') + ' ' + money(t.amount)).join(' · ') + (g.rows.length > 3 ? ' · +' + (g.rows.length - 3) + ' more' : '')),
+    h('div', { class: 'iline dim' }, 'Tap to see all entries and mark them paid'));
+  const blk = (title, list, kind, extra) => list.length || (extra && extra.length) ? h('div', null, h('h2', null, title + ' · ' + money(sum(list) + (extra || []).reduce((x, r) => x + r.amount, 0))), h('div', { class: 'list' }, groupBy(list).map(g => g.rows.length === 1 ? tile(g.rows[0], kind) : gtile(g, kind)),
     (extra || []).map(r => h('div', { class: 'item' + (ed ? ' clk' : ''), role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openOldOwed(r) : null, onkeydown: ed ? e => { if (e.key === 'Enter') openOldOwed(r); } : null }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, r.personName), h('div', { class: 'ival' }, money(r.amount))), r.note ? h('div', { class: 'isub' }, r.note) : null, ed ? h('div', { class: 'iline dim' }, 'Tap to mark it collected') : null)))) : null;
   return h('div', null, blk('Owed to me', c.owedTx, 'OWED_TO_ME', c.owed), blk('I owe', c.oweTx, 'I_OWE'));
 }
@@ -1633,13 +1837,14 @@ function pageExpenseDashboard() {
 }
 
 let efOpen = false;
-const ef = { settle: 'ALL', q: '', type: 'ALL', month: 'ALL', cat: 'ALL', acc: 'ALL', amin: '', amax: '', dfrom: '', dto: '', limit: 100 };
+const ef = { by: 'ALL', settle: 'ALL', q: '', type: 'ALL', month: 'ALL', cat: 'ALL', acc: 'ALL', amin: '', amax: '', dfrom: '', dto: '', limit: 100 };
 function pageEntries() {
   const c = computed();
   const months = [...new Set(c.txs.map(t => { const d = new Date(t.occurredAt); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }))];
   const q = ef.q.trim().toLowerCase();
   const rows = c.txs.filter(t => {
     if (ef.type !== 'ALL' && t.type !== ef.type) return false;
+    if (ef.by !== 'ALL' && t.addedBy !== ef.by) return false;
     if (ef.cat !== 'ALL' && String(t.categoryLocalId) !== ef.cat) return false;
     if (ef.acc !== 'ALL' && String(t.accountLocalId) !== ef.acc && String(t.toAccountLocalId) !== ef.acc) return false;
     const d = new Date(t.occurredAt), mk = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
@@ -1659,7 +1864,7 @@ function pageEntries() {
   search.addEventListener('change', () => { ef.q = search.value; ef.limit = 100; route(); });
   const sel = (opts, cur, set, label) => h('select', { 'aria-label': label, onchange: e => { set(e.target.value); ef.limit = 100; route(); } }, opts.map(([v, l]) => h('option', { value: v, selected: v === cur }, l)));
   const rng = (label, key, type, ph) => h('label', { class: 'rng' }, h('span', null, label), h('input', { type, value: ef[key], placeholder: ph || '', inputmode: type === 'number' ? 'decimal' : null, 'aria-label': label, onchange: e => { ef[key] = e.target.value; ef.limit = 100; route(); } }));
-  const nAct = [ef.type, ef.cat, ef.acc, ef.settle, ef.month].filter(x => x !== 'ALL').length + [ef.amin, ef.amax, ef.dfrom, ef.dto].filter(Boolean).length;
+  const nAct = [ef.type, ef.cat, ef.acc, ef.settle, ef.month, ef.by].filter(x => x !== 'ALL').length + [ef.amin, ef.amax, ef.dfrom, ef.dto].filter(Boolean).length;
   const anyRng = ef.amin !== '' || ef.amax !== '' || ef.dfrom || ef.dto;
   const groups = []; shown.forEach(t => { const k = dayLabel(t.occurredAt); const g = groups[groups.length - 1]; if (g && g.k === k) g.rows.push(t); else groups.push({ k, rows: [t] }); });
   return h('div', null, bookHeader('Entries', currentBook().name),
@@ -1669,6 +1874,7 @@ function pageEntries() {
       sel([['ALL', 'All categories'], ...(c.catList || Object.values(c.cat)).map(x => [String(x.localId), x.name])], ef.cat, v => ef.cat = v, 'Category'),
       sel([['ALL', 'All accounts'], ...Object.values(c.acc).map(a => [String(a.localId), niceName(a.name) + (accType(a) ? ' (' + accType(a) + ')' : '')])], ef.acc, v => ef.acc = v, 'Account'),
       sel([['ALL', 'Owed / owing: all'], ['OWED_TO_ME', 'Owed to me (open)'], ['I_OWE', 'I owe (open)'], ['PAID', 'Settled']], ef.settle, v => ef.settle = v, 'Owed or owing'),
+      S.space === 'shared' && (S.data.people || []).length > 1 ? sel([['ALL', 'Added by: everyone'], ...S.data.people.map(p => [p.name, 'Added by ' + p.name])], ef.by, v => ef.by = v, 'Added by') : null,
       sel([['ALL', 'All months'], ...months.map(m => [m, new Date(m + '-15').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })])], ef.month, v => ef.month = v, 'Month')),
     h('div', { class: 'filters rngrow' + (efOpen ? ' open' : '') }, rng('Min ₹', 'amin', 'number', 'any'), rng('Max ₹', 'amax', 'number', 'any'), rng('From', 'dfrom', 'date'), rng('To', 'dto', 'date'),
       anyRng ? h('button', { class: 'btn', type: 'button', onclick: () => { ef.amin = ef.amax = ef.dfrom = ef.dto = ''; route(); } }, 'Clear range') : null),
@@ -1805,7 +2011,7 @@ function openRule(r) {
 
 // ---------- Wealth: repeating items (RD, EPF, APY, NPS, SIP, Kametti, Rent) ----------
 const rKey = it => it.arr === 'brokerHoldings' ? 'hold' : R_KEY[it.type] === 'liability' && isCard({ src: it.ref }) ? 'card' : R_KEY[it.type];
-const R_KEY = { FDMAT: 'fd', RDMAT: 'rd', PPF: 'ppf', LIAB: 'liability', INS: 'insurance', RD: 'rd', EPF_EE: 'epf', EPF_PEN: 'epf', APY: 'apy', NPS: 'nps', SIP: 'mf', KAMETTI: 'kametti', RENT: 'rent' };
+const R_KEY = { FDMAT: 'fd', RDMAT: 'rd', PPF: 'ppf', EPF_INT: 'epf', LIAB: 'liability', INS: 'insurance', RD: 'rd', EPF_EE: 'epf', EPF_PEN: 'epf', APY: 'apy', NPS: 'nps', SIP: 'mf', KAMETTI: 'kametti', RENT: 'rent', RECV: 'receivable', FDPAY: 'fd' };
 const wKey = (bn, it) => bn + '|W|' + it.type + '|' + it.id;
 const wDue = (book, ignoreSnooze) => { const sn = snoozes(), now = Date.now(); return allDue(book, now, S.data.rateHistory || []).filter(i => ignoreSnooze || !(sn[wKey(book.name, i)] > now)); };
 function wDueBanner(book) { const n = wDue(book, true).length; return n ? h('a', { class: 'banner', href: '#/recurring' }, h('b', null, n + ' repeating item' + (n > 1 ? 's are' : ' is') + ' due.'), ' Tap to review and record.') : null; }
@@ -1819,8 +2025,8 @@ function showWealthDue(ignoreSnooze) {
       const st = { amt: String(it.amount), nav: (it.ref.lastFetchedNav ?? it.ref.price) != null && (it.ref.lastFetchedNav ?? it.ref.price) !== 0 ? String(it.ref.lastFetchedNav ?? it.ref.price) : '', mode: 'TRANSFER', rate: String(it.rate ?? ''), months: String(it.tenure ?? ''), start: dstr(it.due) };
       const inp = (label, key, mode) => h('input', { type: 'text', inputmode: mode || 'decimal', value: st[key], 'aria-label': label + ' for ' + it.name, autocomplete: 'off', oninput: e => { st[key] = e.target.value.replace(/,/g, ''); } });
       const fl = (label, ctl) => h('div', null, h('div', { class: 'flbl' }, label), ctl);
-      const head = [h('div', { class: 'irow' }, h('div', { class: 'iname' }, it.name), h('div', { class: 'ival' }, it.type === 'LIAB' || it.type === 'INS' || it.type === 'PPF' || it.type === 'FDMAT' || it.type === 'RDMAT' ? money(it.amount) : money(it.amount))),
-        h('div', { class: 'isub' }, RTYPES[it.type] + ' · ' + (it.type === 'FDMAT' || it.type === 'RDMAT' ? 'matured ' : it.type === 'PPF' ? 'year ended ' : 'due ') + fmtDate(it.type === 'PPF' ? it.due - 1 : it.due) + (it.pend > 1 ? ' · ' + it.pend + ' pending' : ''))];
+      const head = [h('div', { class: 'irow' }, h('div', { class: 'iname' }, it.name), h('div', { class: 'ival' }, it.type === 'LIAB' || it.type === 'INS' || (it.type === 'PPF' || it.type === 'EPF_INT') || it.type === 'FDMAT' || it.type === 'RDMAT' ? money(it.amount) : money(it.amount))),
+        h('div', { class: 'isub' }, RTYPES[it.type] + ' · ' + (it.type === 'FDMAT' || it.type === 'RDMAT' ? 'matured ' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'year ended ' : 'due ') + fmtDate((it.type === 'PPF' || it.type === 'EPF_INT') ? it.due - 1 : it.due) + (it.pend > 1 ? ' · ' + it.pend + ' pending' : ''))];
       const btn = h('button', { type: 'button', class: 'btn primary' }, 'Record'), body = [];
       if (it.type === 'FDMAT' || it.type === 'RDMAT') {
         btn.textContent = 'Renew'; const no = h('button', { type: 'button', class: 'btn ghost' }, 'Don’t renew');
@@ -1834,10 +2040,11 @@ function showWealthDue(ignoreSnooze) {
         btn.textContent = it.type === 'LIAB' ? 'Mark paid' : 'Premium paid';
         body.push(h('div', { class: 'actions' }, btn)); btn.onclick = () => run(btn, 'Done ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: it.amount }, Date.now(), d)));
       } else {
-        btn.textContent = it.type === 'RENT' ? 'Received' : it.type === 'PPF' ? 'Add interest' : 'Record';
+        btn.textContent = it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
         const nav = it.needsNav ? fl('NAV', inp('NAV', 'nav')) : null;
         const mode = it.type === 'RENT' ? fl('Paid by', h('select', { 'aria-label': 'How was it paid', onchange: e => { st.mode = e.target.value; } }, [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']].map(([v, l]) => h('option', { value: v, selected: v === st.mode }, l)))) : null;
-        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'PPF' ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn));
+        const skip = it.type === 'RECV' ? h('button', { type: 'button', class: 'btn ghost' }, 'Not received this month') : null; if (skip) skip.onclick = () => run(skip, 'Moved to next month', () => mutateWealth(b => skipInBook(b, it)));
+        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'FDPAY' ? 'Interest received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
         btn.onclick = () => run(btn, 'Recorded ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, nav: st.nav, mode: st.mode }, Date.now(), d)));
       }
       return h('div', { class: 'item' }, ...head, ...body); });
@@ -2031,6 +2238,57 @@ function openRenameName(kind, name) {
       h('p', { class: 'small' }, 'Names inside item titles (for example “HDFC Bank 4455” on an FD) are not changed. Edit those items directly.'), h('div', { class: 'actions' }, btn));
   });
 }
+function openMergeBackup() {
+  sheetForm('Add from an old backup', api => {
+    const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', 'aria-label': 'Backup file' });
+    const pw = h('input', { type: 'password', placeholder: 'Backup password (only if the file is protected)', autocomplete: 'off', 'aria-label': 'Backup password' });
+    const box = h('div'); let plan = null;
+    const go = h('button', { type: 'button', class: 'btn primary big' }, 'Check the file');
+    go.onclick = async () => {
+      if (plan) { return api.run(go, 'Adding…', async () => { await mutate(d => { plan.apply(d); }); toast('Added from the backup'); }); }
+      const f = file.files[0]; if (!f) return api.fail('Choose a backup file first.');
+      try {
+        let text = await f.text();
+        if (isEncrypted(text)) { if (!pw.value) return api.fail('This backup is password-protected. Enter its password.'); const r = await decrypt(text, pw.value); if (!r.ok) return api.fail(r.reason === 'wrong' ? 'That backup password is not correct.' : 'This file could not be read.'); text = r.text; }
+        const j = JSON.parse(text); if (!j.books || !j.schemaVersion) return api.fail('This does not look like an Arthik backup file.');
+        plan = planMerge(S.data, j);
+      } catch { return api.fail('This file could not be read.'); }
+      const nice = k => ({ accounts: 'accounts', categories: 'categories', entries: 'entries' }[k] || KIND_LABEL[k] || k.replace(/([A-Z])/g, ' $1').toLowerCase());
+      box.replaceChildren(...plan.books.map(b => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('b', null, b.name), h('div', { class: 'small' }, b.isNew ? 'New book · will be added whole (' + b.add + ' items)' : b.total ? 'Will add ' + Object.entries(b.add).map(([k, n]) => n + ' ' + nice(k)).join(', ') : 'Nothing new — already here')))));
+      if (!plan.items) { box.append(h('div', { class: 'note' }, 'Everything in this backup is already in your data.')); plan = null; return; }
+      box.append(h('div', { class: 'note' }, 'Nothing is deleted or changed — only missing things are added.'));
+      go.textContent = 'Add these to my data';
+    };
+    return h('div', null, h('p', { class: 'small' }, 'Pick an older Arthik backup (.json). Books you do not have are added; for books you already have, only entries and items that are missing are added. Nothing is replaced.'), file, pw, box, go);
+  });
+}
+
+function openExcel() {
+  const book = currentBook();
+  sheetForm('Excel · ' + book.name, api => {
+    let plan = null;
+    const file = h('input', { type: 'file', accept: '.xlsx', 'aria-label': 'Excel file' });
+    const box = h('div');
+    const dl = h('button', { type: 'button', class: 'btn primary big' }, '⬇ Download this book as Excel');
+    dl.onclick = async () => { dl.disabled = true; try { const blob = await exportBook(book); download('arthik-' + book.name.replace(/[^\w]+/g, '-') + '-' + new Date().toISOString().slice(0, 10) + '.xlsx', blob); toast('Excel downloaded'); } catch (e) { api.fail(e.message); } dl.disabled = false; };
+    const go = h('button', { type: 'button', class: 'btn big', hidden: !canEdit() }, 'Check the Excel file');
+    go.onclick = async () => {
+      if (plan) { const pl = plan; return api.run(go, 'Saving…', async () => { await (book.bookType === 'WEALTH' ? mutateWealth : mutateBook)(b => { pl.apply(b); }); toast('Excel changes saved ✓'); }); }
+      const f = file.files[0]; if (!f) return api.fail('Choose the Excel file first.');
+      try { plan = await planSheets(book, f); } catch (e) { plan = null; return api.fail('This file could not be read. ' + (e.message || '')); }
+      const total = plan.adds + plan.changes;
+      box.replaceChildren(h('div', { class: 'okbox' }, h('b', null, `${plan.adds} to add · ${plan.changes} to change · ${plan.same} unchanged`)),
+        ...plan.sheets.filter(s => s.add || s.change).map(s => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('b', null, s.name + ' — ' + [s.add ? s.add + ' new' : '', s.change ? s.change + ' changed' : ''].filter(Boolean).join(', ')), ...s.notes.map(n => h('div', { class: 'small' }, n))))),
+        plan.errors.length ? h('div', { class: 'note' }, h('b', null, 'Skipped (fix these in Excel and upload again):'), ...plan.errors.slice(0, 8).map(e => h('div', { class: 'small' }, e)), plan.errors.length > 8 ? h('div', { class: 'small' }, '…and ' + (plan.errors.length - 8) + ' more') : null) : null,
+        total ? h('div', { class: 'small' }, 'Nothing is deleted. Only the lines above are added or changed.') : h('div', { class: 'note' }, 'Nothing to change — the file matches your data.'));
+      if (!total) { plan = null; return; }
+      go.textContent = 'Apply these changes'; go.className = 'btn primary big';
+    };
+    return h('div', null, h('p', { class: 'small' }, 'Download this book as an Excel file, edit it on a computer, then upload it here. You see what will change before anything is saved.'), dl,
+      canEdit() ? h('div', null, h('hr'), h('label', null, 'Upload an edited Excel file'), file, box, go) : null);
+  });
+}
+
 function openBackup() {
   const books = activeBooks(S.data), sel = new Set(books.map(bkey)); let prot = !!S.pw;
   sheetForm('Download backup', api => {
@@ -2060,7 +2318,7 @@ function openDeleteBook(b) {
   });
 }
 function booksCard() {
-  const act = activeBooks(S.data), gone = (S.data.books || []).filter(b => b.isArchived), ed = canEdit();
+  const act = activeBooks(S.data), gone = (S.data.books || []).filter(b => b.isArchived && !b.movedToShared), ed = canEdit();
   const forever = b => { if (!confirm('Delete “' + b.name + '” forever? All its data is lost and this cannot be undone.')) return; mutate(d => { d.books = (d.books || []).filter(y => !(bkey(y) === bkey(b) && y.isArchived)); }).then(() => { toast('Deleted forever'); route(); }).catch(e => toast(e.message + ' Nothing was changed.', true)); };
   const restore = b => mutate(d => { const x = (d.books || []).find(y => bkey(y) === bkey(b) && y.isArchived); if (x) { x.isArchived = false; delete x.deletedAt; } }).then(() => { toast('Book restored ✓'); route(); }).catch(e => toast(e.message + ' Nothing was changed.', true));
   return h('section', { class: 'card' }, h('h2', null, 'Books'),
@@ -2068,15 +2326,158 @@ function booksCard() {
     gone.length ? h('div', null, h('div', { class: 'flbl' }, 'Deleted books'), gone.map(b => h('div', { class: 'brow2' }, h('span', null, b.name, ' · ', btype(b), b.deletedAt ? ' · deleted ' + fmtDate(b.deletedAt) : ''),
       ed ? h('span', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => restore(b) }, 'Restore'), h('button', { class: 'btn danger', type: 'button', onclick: () => forever(b) }, 'Delete forever')) : null))) : null);
 }
+// ---------- daily snapshots (kept in Dropbox, 30 days) and restore ----------
+const SNAP_DIR = '/snapshots';
+const dayKey = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+async function maybeSnapshot() {
+  if (S.space !== 'me' || !S.enc || S.offline) return;
+  let last = ''; try { last = localStorage.getItem('arthik.snapDay') || ''; } catch {}
+  if (last === dayKey()) return;
+  try {
+    try { await dbx.personal.upload(S.enc, null, SNAP_DIR + '/arthik-' + dayKey() + '.json'); } catch (e) { if (e.message !== 'CONFLICT') throw e; }
+    try { localStorage.setItem('arthik.snapDay', dayKey()); } catch {}
+    const all = (await dbx.personal.list(SNAP_DIR)).filter(f => /^arthik-\d{4}-\d{2}-\d{2}\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
+    for (const f of all.slice(30)) await dbx.personal.remove(f.path);
+  } catch {}   // a snapshot problem must never get in the way of using the app
+}
+function openSnapshots() {
+  sheetForm('Daily snapshots', api => {
+    const box = h('div', null, h('p', { class: 'small' }, 'Loading…'));
+    (async () => {
+      try {
+        const all = (await dbx.personal.list(SNAP_DIR)).filter(f => /^arthik-.*\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
+        if (!all.length) { box.replaceChildren(h('p', { class: 'small' }, 'No snapshots yet. One is saved automatically the first time you open Arthik each day (the last 30 days are kept).')); return; }
+        box.replaceChildren(h('p', { class: 'small' }, 'Pick a day to go back to. Your current data is saved as a snapshot first, so you can undo a restore.'),
+          h('div', { class: 'list' }, all.map(f => { const label = f.name.replace(/^arthik-|\.json$/g, '').replace('before-restore-', 'before restore · ');
+            return h('div', { class: 'brow2' }, h('span', null, h('b', null, label), h('div', { class: 'small' }, Math.round(f.size / 1024) + ' KB')),
+              canEdit() ? h('button', { class: 'btn', type: 'button', onclick: ev => restoreSnapshot(f, ev.target, api) }, 'Restore') : null); })));
+      } catch (e) { box.replaceChildren(h('p', { class: 'err' }, e.message)); }
+    })();
+    return box;
+  });
+}
+async function restoreSnapshot(f, btn, api) {
+  if (!confirm('Restore the snapshot from ' + f.name.replace(/^arthik-|\.json$/g, '') + '? Everything entered since then will be replaced. Your current data is saved as a snapshot first.')) return;
+  btn.disabled = true; btn.textContent = 'Restoring…';
+  try {
+    const s = await dbx.personal.download(f.path); if (!s) throw new Error('That snapshot is not there any more.');
+    let r = await decrypt(s.text, S.pw);
+    if (!r.ok) { const old = prompt('This snapshot was made with an older password. Enter that password:'); if (!old) throw new Error('Cancelled. Nothing was changed.'); r = await decrypt(s.text, old); if (!r.ok) throw new Error('That password is not correct. Nothing was changed.'); }
+    const snap = JSON.parse(r.text); if (!snap.books) throw new Error('This snapshot could not be read. Nothing was changed.');
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    await dbx.personal.upload(S.enc, null, SNAP_DIR + '/arthik-before-restore-' + stamp + '.json');
+    await mutate(d => { Object.keys(d).forEach(k => delete d[k]); Object.assign(d, snap); });
+    S.bookIdx = 0; view.cache = null; closeModal(); toast('Restored ✓'); route();
+  } catch (e) { btn.disabled = false; btn.textContent = 'Restore'; api.fail(e.message); }
+}
+
+// ---------- first-run guide ----------
+const GUIDE = [
+  ['Welcome to Arthik', 'Two kinds of books: a Wealth book (what you own and owe) and an Expense book (daily spending). Switch with the book box at the top.'],
+  ['Add things', 'In a Wealth book open a category (FD, PPF, Investments…) and tap + Add. In an Expense book press + (or the N key) to add an entry: amount, category, done.'],
+  ['“Due now” pop-ups', 'When something falls due (EMI, rent, interest, SIP…) a pop-up asks you to record it. Nothing is added until you tap.'],
+  ['See the big picture', 'Home shows Net Worth and the health score; More › Insights shows where money went. Settings has Excel download/upload and Print / Save as PDF.'],
+  ['Stay safe', 'Your data is one encrypted file in your Dropbox. A daily snapshot is kept for 30 days (Settings › Daily snapshots). Download a backup now and then. The app locks after 5 minutes.'],
+];
+function guideOnFirstRun() {
+  let seen = false; try { seen = !!localStorage.getItem('arthik.guide'); } catch {} if (seen) return;
+  const tryShow = n => { if (document.querySelector('.overlay')) { if (n < 8) setTimeout(() => tryShow(n + 1), 2500); return; } try { localStorage.setItem('arthik.guide', '1'); } catch {} openGuide(true); };
+  setTimeout(() => tryShow(0), 900);
+}
+function openGuide(first) {
+  let i = 0;
+  sheetForm('Quick tour', api => {
+    const body = h('div'), next = h('button', { type: 'button', class: 'btn primary big' }, 'Next'), skip = h('button', { type: 'button', class: 'link' }, 'Skip');
+    const paint = () => { const [t, tx] = GUIDE[i]; body.replaceChildren(h('div', { class: 'small' }, 'Step ' + (i + 1) + ' of ' + GUIDE.length), h('h3', null, t), h('p', null, tx)); next.textContent = i === GUIDE.length - 1 ? 'Got it' : 'Next'; };
+    const done = () => { try { localStorage.setItem('arthik.guide', '1'); } catch {} api.close(); };
+    next.onclick = () => { if (i === GUIDE.length - 1) return done(); i++; paint(); }; skip.onclick = done; paint();
+    return h('div', null, body, h('div', { class: 'actions' }, next, skip));
+  });
+}
+
+// ---------- Settings › Household ----------
+function householdCard() {
+  const cfg = sharedCfg();
+  if (S.space === 'shared') {
+    const ppl = S.data.people || [];
+    return h('section', { class: 'card' }, h('h2', null, 'Household · shared space'),
+      h('p', { class: 'small' }, 'You are in the shared space as ', h('b', null, cfg.name || '?'), '. Everyone here sees these books only.'),
+      h('div', { class: 'list' }, ppl.map(p => h('div', { class: 'brow2' }, h('span', null, h('b', null, p.name), p.owner ? ' · owner' : ''),
+        canEdit() && p.name !== cfg.name ? h('button', { class: 'btn danger', type: 'button', onclick: () => { if (!confirm('Remove ' + p.name + ' from the list? Their entries stay. They can still open the file unless you also stop sharing the Dropbox folder.')) return; mutate(d => { d.people = (d.people || []).filter(x => x.name !== p.name); }).then(() => { toast('Removed'); route(); }).catch(e => toast(e.message)); } }, 'Remove') : null))),
+      h('div', { class: 'small' }, ppl.length + ' of 5 people.'),
+      (STASH.me || dbx.isSignedIn()) ? h('button', { class: 'btn', onclick: openMine }, 'Back to my own data') : null);
+  }
+  const key = dbx.sharedKey(), signed = dbx.shared.isSignedIn();
+  const box = h('section', { class: 'card' }, h('h2', null, 'Household sharing'));
+  if (cfg.path && signed) {
+    box.append(h('p', { class: 'small' }, 'Shared space: ', h('b', null, cfg.path), ' (you are “' + (cfg.name || '?') + '”)'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openShared }, 'Open the shared space'),
+        h('button', { class: 'btn', onclick: () => { if (confirm('Stop opening the shared space on this device? The shared file itself is not touched.')) { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} route(); } } }, 'Disconnect')));
+    return box;
+  }
+  box.append(h('p', { class: 'small' }, 'Share chosen books with up to 5 people. They sign in with their own Dropbox, see only the shared books, and every entry shows who added it. Needs a free second Dropbox app (steps inside).'),
+    canEdit() ? h('button', { class: 'btn', onclick: () => openCreateShared() }, key && signed ? 'Create the shared space' : 'Set up sharing') : null,
+    h('button', { class: 'btn', onclick: () => screenJoin() }, 'Join someone else’s shared space'));
+  return box;
+}
+function openCreateShared() {
+  const key = dbx.sharedKey(), signed = dbx.shared.isSignedIn();
+  sheetForm('Household sharing', api => {
+    if (!key || !signed) {
+      const k = h('input', { type: 'text', value: key, placeholder: 'App key of the shared Dropbox app', autocomplete: 'off', 'aria-label': 'Shared app key' });
+      const go = h('button', { type: 'button', class: 'btn primary big' }, 'Sign in with Dropbox (shared app)');
+      go.onclick = () => { if (!k.value.trim()) return api.fail('Paste the app key first.'); dbx.setSharedKey(k.value); dbx.shared.startSignIn().catch(e => api.fail(e.message)); };
+      return h('div', null, h('p', { class: 'small' }, 'One-time set-up, about 5 minutes:'),
+        h('ol', { class: 'small' }, h('li', null, 'Go to dropbox.com/developers/apps › Create app › Scoped access › ', h('b', null, 'Full Dropbox'), ' › name it (for example Arthik Shared).'),
+          h('li', null, 'Permissions tab: tick files.content.write, files.content.read, files.metadata.read, files.metadata.write, then Submit.'),
+          h('li', null, 'Settings tab: under Redirect URIs add ', h('b', null, REDIRECT_URI_TEXT()), ' and press Add.'),
+          h('li', null, 'Copy the App key from the Settings tab and paste it below. (The key is not secret.)')),
+        k, go);
+    }
+    const st = { path: '/Arthik Shared/arthik-shared.json', name: '', p1: '', p2: '', pick: new Set() };
+    const books = activeBooks(S.data);
+    const inp = (ph, key, type = 'text', al) => h('input', { type, placeholder: ph, 'aria-label': al || ph, autocomplete: type === 'password' ? 'new-password' : 'off', oninput: e => { st[key] = e.target.value; } });
+    const go = h('button', { type: 'button', class: 'btn primary big' }, 'Create the shared space');
+    const rows = h('div', { class: 'stack' }, books.map(b => toggleRow(b.name + ' · ' + (b.bookType === 'EXPENSE' ? 'Expense' : 'Wealth'), () => st.pick.has(bkey(b)), v => { v ? st.pick.add(bkey(b)) : st.pick.delete(bkey(b)); })));
+    go.onclick = () => {
+      if (!st.name.trim()) return api.fail('Enter your name.'); if (!st.path.startsWith('/')) return api.fail('The path must start with /');
+      if (st.p1.length < 8) return api.fail('Choose a shared password of at least 8 characters.'); if (st.p1 !== st.p2) return api.fail('The two passwords do not match.');
+      const chosen = books.filter(b => st.pick.has(bkey(b))); if (!chosen.length) return api.fail('Tick at least one book to share.');
+      api.run(go, 'Creating…', async () => {
+        const me = st.name.trim(); const copy = chosen.map(b => { const c = JSON.parse(JSON.stringify(b)); for (const [k, v] of Object.entries(c)) if (Array.isArray(v) && !NO_STAMP.has(k)) v.forEach(x => { if (x && typeof x === 'object' && !x.addedBy) x.addedBy = me; }); return c; });
+        const file = { format: 'arthik-shared', schemaVersion: S.data.schemaVersion || 3, platform: 'web', exportedAt: Date.now(), rateHistory: S.data.rateHistory || [], priceSettings: undefined, people: [{ name: me, owner: true, joinedAt: Date.now() }], books: copy };
+        const existing = await dbx.shared.download(st.path); if (existing) throw new Error('A file already exists at that path. Choose another path or delete it in Dropbox first.');
+        await dbx.shared.upload(await encrypt(JSON.stringify(file), st.p1), null, st.path);
+        try { localStorage.setItem('arthik.shared', JSON.stringify({ path: st.path, name: me })); } catch {}
+        await mutate(d => { (d.books || []).forEach(b => { if (chosen.some(c => bkey(c) === bkey(b))) { b.isArchived = true; b.movedToShared = true; b.sharedPath = st.path; } }); });
+        setTimeout(showShareSteps, 300);
+      });
+    };
+    return h('div', null, h('p', { class: 'small' }, 'The books you tick are copied into a new encrypted file with its own password, and hidden from your own data so they exist in one place only.'),
+      h('label', null, 'Your name'), inp('Your name (shown as “Added by”)', 'name'), h('label', null, 'Shared file (stays in Dropbox, in the folder you share)'), (() => { const i = inp('Path', 'path'); i.value = st.path; return i; })(),
+      h('label', null, 'Shared password (give it to the others separately)'), inp('Shared password', 'p1', 'password'), inp('Type it again', 'p2', 'password', 'Shared password again'),
+      h('div', { class: 'flbl' }, 'Books to share'), rows, go);
+  });
+}
+function REDIRECT_URI_TEXT() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+function showShareSteps() {
+  sheetForm('Almost done — invite people', api => h('div', null, h('ol', { class: 'small' },
+    h('li', null, 'Open dropbox.com › Files › the folder ', h('b', null, 'Arthik Shared'), ' › Share › add each person’s email with “Can edit”.'),
+    h('li', null, 'Each person opens Arthik (this same web address) › “Join a shared space”, pastes the app key, signs in with their own Dropbox, and enters their name.'),
+    h('li', null, 'Tell them the shared password (not by the same message as the key).'),
+    h('li', null, 'Up to 5 people can join. Every entry shows who added it.')),
+    h('button', { type: 'button', class: 'btn primary big', onclick: () => { api.close(); route(); } }, 'Done')));
+}
+
 // ---------- Change the data password (re-saves the one Dropbox file; every device then needs the new password) ----------
 async function changePassword(oldPw, newPw) {
   if (saving) throw new Error('Another save is still running. Try again in a moment.');
   saving = true;
   try {
-    const f = await dbx.download(); if (!f) throw new Error('The file was removed from Dropbox. Nothing was changed.');
+    const f = await cl().download(); if (!f) throw new Error('The file was removed from Dropbox. Nothing was changed.');
     const d = await decrypt(f.text, oldPw); if (!d.ok) throw new Error('The password was already changed on another device. Lock and unlock with the new password. Nothing was changed.');
     const text = await encrypt(d.text, newPw);
-    let r; try { r = await dbx.upload(text, f.rev); } catch (e) { throw new Error(e.message === 'CONFLICT' ? 'The file changed on another device while saving. Try again. Nothing was changed.' : e.message); }
+    let r; try { r = await cl().upload(text, f.rev); } catch (e) { throw new Error(e.message === 'CONFLICT' ? 'The file changed on another device while saving. Try again. Nothing was changed.' : e.message); }
     S.data = JSON.parse(d.text); S.pw = newPw; S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null;
   } finally { saving = false; }
 }
@@ -2113,16 +2514,21 @@ function pageSettings() {
     booksCard(),
     canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Live prices'), h('p', { class: 'small' }, 'Fetch current prices for stocks, funds, gold and silver.'), h('button', { class: 'btn', onclick: openPriceSettings }, 'Price settings…')) : null,
     (currentBook() && currentBook().bookType === 'EXPENSE') ? h('section', { class: 'card' }, h('h2', null, 'Manage this book'), h('p', { class: 'small' }, canEdit() ? 'Add, rename, recolour or archive.' : 'Sign in to Dropbox to make changes.'), h('div', { class: 'row' }, h('a', { class: 'btn', href: '#/accounts' }, 'Accounts'), h('a', { class: 'btn', href: '#/categories' }, 'Categories'), h('a', { class: 'btn', href: '#/budgets' }, 'Budgets'))) : null,
-    !S.enc ? null : h('section', { class: 'card' }, h('h2', null, 'Replace data'), h('p', { class: 'small' }, 'Load a newer Android backup over this file.'), h('button', { class: 'btn', onclick: () => screenSetup(true) }, 'Replace from a backup file')),
+    h('section', { class: 'card' }, h('h2', null, 'Excel'), h('p', { class: 'small' }, 'Download the open book as an Excel file, edit it, and upload it back. Works for Wealth and Expense books.'), h('button', { class: 'btn', onclick: openExcel }, 'Excel download / upload')),
+    canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Add from an old backup'), h('p', { class: 'small' }, 'Merge an older Android or web backup into this data without replacing anything.'), h('button', { class: 'btn', onclick: openMergeBackup }, 'Add from a backup file')) : null,
+    S.space === 'me' && canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Daily snapshots'), h('p', { class: 'small' }, 'A copy of your data is kept in Dropbox every day (last 30 days). Go back to any day if something goes wrong.'), h('button', { class: 'btn', onclick: openSnapshots }, 'See snapshots / restore')) : null,
+    householdCard(),
+    !S.enc || S.space === 'shared' ? null : h('section', { class: 'card' }, h('h2', null, 'Replace data'), h('p', { class: 'small' }, 'Load a newer Android backup over this file.'), h('button', { class: 'btn', onclick: () => screenSetup(true) }, 'Replace from a backup file')),
+    h('section', { class: 'card' }, h('h2', null, 'Help'), h('button', { class: 'btn', onclick: () => openGuide(false) }, 'Show the quick tour again')),
     h('section', { class: 'card' }, h('h2', null, 'Appearance'), h('div', { class: 'row' },
       ['Light', 'Dark', 'Match device'].map(t => h('button', { class: 'btn', onclick: () => { setTheme(t === 'Match device' ? null : t.toLowerCase()); route(); } }, t)))),
     h('section', { class: 'card' }, h('h2', null, 'Session'), h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: lock }, 'Lock now'),
       S.enc ? h('button', { class: 'btn', onclick: refresh }, 'Reload from Dropbox') : null,
-      h('button', { class: 'btn danger', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { dbx.signOut(); S.data = null; S.enc = null; try { localStorage.removeItem(CACHE); } catch {} screenWelcome(); } } }, 'Sign out'))));
+      h('button', { class: 'btn danger', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { if (S.space === 'shared') { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} S.space = 'me'; } else dbx.signOut(); S.data = null; S.enc = null; try { localStorage.removeItem(CACHE); } catch {} screenWelcome(); } } }, 'Sign out'))));
 }
 async function refresh() {
-  try { const f = await dbx.download(); if (f) { S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave(); S.data = null; screenUnlock('Reloaded. Enter your password.'); } }
+  try { const f = await cl().download(); if (f) { S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave(); S.data = null; screenUnlock('Reloaded. Enter your password.'); } }
   catch (e) { alert(e.message); }
 }
 
@@ -2134,8 +2540,10 @@ applyTheme();
 // ---------- start ----------
 async function start() {
   screenBusy('Loading…');
-  try { await dbx.finishSignInIfReturning(); } catch (e) { S.error = e.message; return screenWelcome(); }
-  if (!dbx.isSignedIn()) return screenWelcome();
+  let ret = false;
+  try { ret = await dbx.finishSignInIfReturning(); } catch (e) { S.error = e.message; return screenWelcome(); }
+  if (ret === 'shared') return screenJoin();
+  if (!dbx.isSignedIn()) { if (dbx.shared.isSignedIn() && sharedCfg().path) return openShared(); return screenWelcome(); }
   try {
     const f = await dbx.download();
     if (!f) { S.enc = null; return screenSetup(false); }

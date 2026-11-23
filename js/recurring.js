@@ -1,9 +1,9 @@
 // Repeating items in the Wealth book: what is due, what is coming, and how to record one.
 // Mirrors the Android app's rules (RD, EPF, APY, NPS, SIP, Kametti, Rent). Nothing is ever recorded by itself.
-import { fd, rd, ppfEpfValue } from './calc.js';
+import { fd, rd, ppfEpfValue, ppfAmt, epfParts } from './calc.js';
 export const RTYPES = {
-  FDMAT: 'FD matured', RDMAT: 'RD matured', PPF: 'PPF interest', LIAB: 'Payment due', INS: 'Insurance premium',
-  RD: 'Recurring deposit', EPF_EE: 'EPF · employee + employer', EPF_PEN: 'EPF · pension', APY: 'Atal Pension', NPS: 'NPS', SIP: 'Mutual fund SIP', KAMETTI: 'Kametti', RENT: 'Rent received',
+  FDMAT: 'FD matured', RDMAT: 'RD matured', PPF: 'PPF interest', EPF_INT: 'EPF interest', LIAB: 'Payment due', INS: 'Insurance premium',
+  RD: 'Recurring deposit', EPF_EE: 'EPF · employee + employer', EPF_PEN: 'EPF · pension', APY: 'Atal Pension', NPS: 'NPS', SIP: 'Mutual fund SIP', KAMETTI: 'Kametti', RENT: 'Rent received', RECV: 'Instalment to receive', FDPAY: 'FD interest payout',
 };
 const ymOf = ts => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
 const dim = (y, m) => new Date(y, m + 1, 0).getDate();
@@ -61,6 +61,8 @@ export function recurringItems(book, now = Date.now()) {
     add({ type: 'KAMETTI', arr: 'kamettiAccounts', ref: k, id: k.name, name: k.name, amount: k.monthlyAmount, due: w.due, next: w.next, pend: w.pend }); });
   (book.rentReceivables || []).filter(r => !r.isArchived).forEach(r => { const s = rentPending(r, now);
     add({ type: 'RENT', arr: 'rentReceivables', ref: r, id: r.propertyName, name: r.propertyName + (r.tenantName ? ' · ' + r.tenantName : ''), amount: r.monthlyRent, due: s.pending[0] ?? null, next: s.next, pend: s.pending.length }); });
+  L(book.wealthReceivables).forEach(x => { if (!(x.monthlyInstallment > 0) || !x.nextDueDate || !(x.currentAmount > 0)) return; const amt = Math.round(Math.min(x.monthlyInstallment, x.currentAmount) * 100) / 100, d = startOfDay(x.nextDueDate);
+    add({ type: 'RECV', arr: 'wealthReceivables', ref: x, id: x.uid || x.personName, name: x.personName + (x.note ? ' · ' + x.note : ''), amount: amt, due: d <= now ? d : null, next: d, pend: d <= now ? 1 : 0 }); });
   return out.sort((a, b) => (a.due ? 0 : 1) - (b.due ? 0 : 1) || (a.due || a.next) - (b.due || b.next));
 }
 
@@ -72,20 +74,34 @@ export function eventItems(book, now = Date.now(), rateHistory = []) {
   const add = o => out.push({ held: false, kind: 'event', ...o });
   L(book.fixedDeposits).forEach(x => { if (!x.autoRenewMode || x.autoRenewMode === 'DISABLED') return; const mat = fd.maturityDate(x); if (mat > now) return; const mv = fd.maturityValue(x);
     add({ type: 'FDMAT', arr: 'fixedDeposits', ref: x, id: x.name, name: x.name, amount: x.autoRenewMode === 'PRINCIPAL_PLUS_INTEREST' ? mv : x.principalAmount, due: mat, next: mat, pend: 1, mv, tenure: x.tenureMonths, rate: x.interestRate }); });
+  L(book.fixedDeposits).forEach(x => { if (x.payoutMode !== 'PAYOUT' || !(x.principalAmount > 0)) return; const mat = fd.maturityDate(x), nx = fd.nextPayoutDue(x); if (mat <= now || nx > now) return;
+    add({ type: 'FDPAY', arr: 'fixedDeposits', ref: x, id: x.name, name: x.name + ' · interest', amount: Math.round(fd.payoutAmount(x) * 100) / 100, due: nx, next: nx, pend: 1 }); });
   L(book.recurringDeposits).forEach(x => { if (!x.autoRenewMode || x.autoRenewMode === 'DISABLED') return; const mat = rd.maturityDate(x); if (mat > now) return; const mv = rd.maturityValue(x);
     add({ type: 'RDMAT', arr: 'recurringDeposits', ref: x, id: x.name, name: x.name, amount: x.autoRenewMode === 'PRINCIPAL_PLUS_INTEREST' ? mv : x.monthlyInstallment, due: mat, next: mat, pend: 1, mv, tenure: x.tenureMonths, rate: x.interestRate }); });
   const rates = rateHistory.filter(r => r.instrument === 'PPF');
   // PPF interest: oldest financial year (up to 5 back) with no interest credited yet is offered first, one at a time
-  L(book.ppfAccounts).forEach(a => { const all = a.deposits || [], dep = all.filter(d => d.type !== 'INTEREST').map(d => [d.depositDate, d.amount]); if (!dep.length) return;
+  L(book.ppfAccounts).forEach(a => { const all = a.deposits || [], dep = all.filter(d => d.type !== 'INTEREST').map(d => [d.depositDate, ppfAmt(d)]); if (!dep.length) return;
     const cur = fyStartOf(now), first = fyStartOf(Math.min(...dep.map(d => d[0])));
     let fs = Math.max(first, new Date(new Date(cur).getFullYear() - 5, 3, 1, 0, 0, 0, 0).getTime());
     for (; fs < cur; fs = new Date(new Date(fs).getFullYear() + 1, 3, 1, 0, 0, 0, 0).getTime()) {
       const credit = new Date(new Date(fs).getFullYear() + 1, 3, 1, 0, 0, 0, 0).getTime(), fsEnd = credit - 1;
       if (all.some(e => e.type === 'INTEREST' && fyStartOf(e.depositDate) === credit)) continue;
       const during = dep.filter(d => d[0] >= fs && d[0] <= fsEnd).reduce((x, d) => x + d[1], 0);
-      const interest = Math.max(0, ppfEpfValue(dep, rates, fsEnd) - ppfEpfValue(dep, rates, fs) - during); if (!(interest > 0)) continue;
+      const interest = Math.max(0, ppfEpfValue(dep, rates, fsEnd, true) - ppfEpfValue(dep, rates, fs, true) - during); if (!(interest > 0)) continue;
       const y = new Date(credit).getFullYear();
       add({ type: 'PPF', arr: 'ppfAccounts', ref: a, id: a.name, name: a.name + ' · interest FY ' + (y - 1) + '-' + String(y).slice(2), amount: Math.round(interest * 100) / 100, due: credit, next: credit, pend: 1 }); break; } });
+  const erates = rateHistory.filter(r => r.instrument === 'EPF');
+  // EPF interest (employee + employer part only): same yearly offer as PPF
+  L(book.epfAccounts).forEach(a => { if (a.eeTransferredOut) return; const all = a.contributions || [], dep = epfParts(all).pairs; if (!dep.length) return;
+    const cur = fyStartOf(now), first = fyStartOf(Math.min(...dep.map(d => d[0])));
+    let fs = Math.max(first, new Date(new Date(cur).getFullYear() - 5, 3, 1, 0, 0, 0, 0).getTime());
+    for (; fs < cur; fs = new Date(new Date(fs).getFullYear() + 1, 3, 1, 0, 0, 0, 0).getTime()) {
+      const credit = new Date(new Date(fs).getFullYear() + 1, 3, 1, 0, 0, 0, 0).getTime(), fsEnd = credit - 1;
+      if (all.some(e => e.tileType === 'INTEREST' && fyStartOf(e.contributionDate) === credit)) continue;
+      const during = dep.filter(d => d[0] >= fs && d[0] <= fsEnd).reduce((x, d) => x + d[1], 0);
+      const interest = Math.max(0, ppfEpfValue(dep, erates, fsEnd) - ppfEpfValue(dep, erates, fs) - during); if (!(interest > 0)) continue;
+      const y = new Date(credit).getFullYear();
+      add({ type: 'EPF_INT', arr: 'epfAccounts', ref: a, id: a.name, name: a.name + ' · EPF interest FY ' + (y - 1) + '-' + String(y).slice(2), amount: Math.round(interest * 100) / 100, due: credit, next: credit, pend: 1 }); break; } });
   L(book.liabilities).forEach(l => { if (!(l.emiAmount === 0 && l.tenureMonths === 0 && l.interestRate === 0) || !l.dueDate || !(l.outstandingBalance > 0 || l.repeatsMonthly) || l.dueDate > now + 3 * DAY) return;
     add({ type: 'LIAB', arr: 'liabilities', ref: l, id: l.name, name: l.name, amount: l.outstandingBalance, due: l.dueDate, next: l.dueDate, pend: 1 }); });
   L(book.insurancePolicies).forEach(p => { if (!p.nextDueDate || p.nextDueDate > now + 7 * DAY) return;
@@ -99,7 +115,7 @@ const ID_KEY = { rentReceivables: 'propertyName', mutualFunds: 'schemeName', ins
  *  opts: {amount, nav, mode, receivedDate, rate, months, start}; data = whole file (for rent -> Expense account and PPF rates). */
 export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
   const idKey = ID_KEY[it.arr] || 'name';
-  const rec = (book[it.arr] || []).find(x => (it.arr === 'brokerHoldings' ? x.name + '|' + (x.broker || '') === it.id : x[idKey] === it.id) && !x.isArchived); if (!rec) throw new Error('“' + it.id + '” was removed on another device.');
+  const rec = (book[it.arr] || []).find(x => (it.arr === 'brokerHoldings' ? x.name + '|' + (x.broker || '') === it.id : it.arr === 'wealthReceivables' ? (x.uid || x.personName) === it.id : x[idKey] === it.id) && !x.isArchived); if (!rec) throw new Error('“' + it.id + '” was removed on another device.');
   const mini = { [it.arr]: [rec] }, rh = (data && data.rateHistory) || [];
   const fresh = [...recurringItems(mini, now), ...eventItems(mini, now, rh)].find(x => x.type === it.type && x.id === it.id);
   if (!fresh || fresh.due !== it.due) throw new Error('This one was already recorded on another device.');
@@ -119,6 +135,12 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
     rec.lastConfirmedAt = rcv; const ln = rec.linkedAccount;
     if (ln && data) { const eb = (data.books || []).find(b => b.bookType === 'EXPENSE' && !b.isArchived && b.name === ln.bookName), ac = eb && (eb.accounts || []).find(a => a.name === ln.accountName && !a.isArchived);
       if (ac) { eb.transactions = eb.transactions || []; eb.transactions.push({ localId: eb.transactions.reduce((m, x) => Math.max(m, x.localId || 0), 0) + 1, type: 'INCOME', amount: amt, accountLocalId: ac.localId, toAccountLocalId: null, categoryLocalId: null, note: 'Rent from ' + (rec.tenantName || rec.propertyName), occurredAt: rcv }); } } }
+  else if (it.type === 'FDPAY') { rec.lastInterestPayoutAt = due; const ln = rec.linkedAccount;
+    if (ln && data) { const eb = (data.books || []).find(b => b.bookType === 'EXPENSE' && !b.isArchived && b.name === ln.bookName), ac = eb && (eb.accounts || []).find(a => a.name === ln.accountName && !a.isArchived);
+      if (ac) { eb.transactions = eb.transactions || []; eb.transactions.push({ localId: eb.transactions.reduce((m, x) => Math.max(m, x.localId || 0), 0) + 1, type: 'INCOME', amount: amt, accountLocalId: ac.localId, toAccountLocalId: null, categoryLocalId: null, note: 'Interest from ' + rec.name, occurredAt: due }); } } }
+  else if (it.type === 'RECV') { const got = Math.min(amt, rec.currentAmount || 0); rec.currentAmount = money((rec.currentAmount || 0) - got); (rec.repayments = rec.repayments || []).push({ amount: got, date: opts.receivedDate || due });
+    rec.nextDueDate = rec.currentAmount > 0 ? addM(due, 1) : null; rec.lastUpdatedAt = now; }
+  else if (it.type === 'EPF_INT') (rec.contributions = rec.contributions || []).push({ amount: amt, contributionDate: due, tileType: 'INTEREST', isTransfer: false });
   else if (it.type === 'PPF') (rec.deposits = rec.deposits || []).push({ amount: amt, depositDate: due, type: 'INTEREST', note: 'Interest credited' });
   else if (it.type === 'LIAB') { rec.outstandingBalance = 0; const left = rec.repeatsMonthly && rec.repeatMonthsLeft > 0 ? rec.repeatMonthsLeft - 1 : null;
     if (rec.repeatsMonthly && rec.repeatMonthsLeft > 0 && left <= 0) { rec.repeatsMonthly = false; rec.repeatMonthsLeft = null; rec.dueDate = null; }
@@ -130,6 +152,8 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
     if (it.type === 'FDMAT') { copy.principalAmount = amt; copy.tenureExtraDays = 0; } else { copy.monthlyInstallment = amt; copy.installments = []; }
     rec.autoRenewMode = 'DISABLED'; rec.isArchived = true; rec.renewed = true; book[it.arr].push(copy); }
 }
+/** "Not received this month": move the due date on by a month, nothing is recorded. */
+export function skipInBook(book, it) { const rec = (book[it.arr] || []).find(x => (x.uid || x.personName) === it.id && !x.isArchived); if (!rec || !rec.nextDueDate) throw new Error('Not found.'); rec.nextDueDate = addM(rec.nextDueDate, 1); }
 export function declineInBook(book, it) { const rec = (book[it.arr] || []).find(x => x.name === it.id && !x.isArchived); if (!rec) throw new Error('Not found.'); rec.autoRenewMode = 'DISABLED'; }
 
 // ---------- Calendar ----------
@@ -144,11 +168,12 @@ export function calendarEvents(book, now = Date.now(), rh = []) {
       out.push({ key: 'rule' + r.name, verb: r.type === 'INCOME' ? 'Receive' : 'Pay', name: r.name, amount: r.amount, date: nxt(r.nextRunAt), rrule: 'FREQ=' + f + ';INTERVAL=' + (r.interval || 1) + (r.endDate ? ';UNTIL=' + ymd(r.endDate) : ';COUNT=24') }); });
     return out.sort((a, b) => a.date - b.date);
   }
-  recurringItems(book, now).forEach(i => { if (i.held) return; const verb = { RENT: 'Rent due from', SIP: 'SIP', KAMETTI: 'Kametti', RD: 'RD instalment', APY: 'APY contribution', NPS: 'NPS contribution' }[i.type] || 'EPF contribution';
-    let count = 24; if (i.type === 'RD') count = Math.max(1, (i.ref.tenureMonths || 1) - (i.ref.installments || []).length); if (i.type === 'KAMETTI') count = Math.max(1, (i.ref.totalMonths || 1) - (i.ref.entries || []).filter(e => !e.isWon).length);
+  recurringItems(book, now).forEach(i => { if (i.held) return; const verb = { RENT: 'Rent due from', SIP: 'SIP', KAMETTI: 'Kametti', RD: 'RD instalment', APY: 'APY contribution', NPS: 'NPS contribution', RECV: 'Instalment due from' }[i.type] || 'EPF contribution';
+    let count = 24; if (i.type === 'RD') count = Math.max(1, (i.ref.tenureMonths || 1) - (i.ref.installments || []).length); if (i.type === 'RECV') count = Math.max(1, Math.ceil((i.ref.currentAmount || 0) / (i.ref.monthlyInstallment || 1)));
+    if (i.type === 'KAMETTI') count = Math.max(1, (i.ref.totalMonths || 1) - (i.ref.entries || []).filter(e => !e.isWon).length);
     let dt = i.next; for (let k = 1; dt < today && k < 600; k++) dt = addM(i.next, k);
     out.push({ key: i.type + i.id, verb, name: i.name, amount: i.amount, date: dt, rrule: 'FREQ=MONTHLY;COUNT=' + count }); });
-  eventItems(book, now, rh).forEach(i => out.push({ key: i.type + i.id, verb: { FDMAT: 'Renew', RDMAT: 'Renew', PPF: 'Credit', LIAB: 'Pay', INS: 'Premium due:' }[i.type], name: i.name, amount: i.amount, date: nxt(i.due) }));
+  eventItems(book, now, rh).forEach(i => out.push({ key: i.type + i.id, verb: { FDMAT: 'Renew', RDMAT: 'Renew', FDPAY: 'Interest payout:', PPF: 'Credit', EPF_INT: 'Credit', LIAB: 'Pay', INS: 'Premium due:' }[i.type], name: i.name, amount: i.amount, date: nxt(i.due) }));
   (book.fixedDeposits || []).filter(x => !x.isArchived && fd.maturityDate(x) > now).forEach(x => out.push({ key: 'FDM' + x.name, verb: 'FD matures:', name: x.name, amount: fd.maturityValue(x), date: fd.maturityDate(x) }));
   (book.recurringDeposits || []).filter(x => !x.isArchived && rd.maturityDate(x) > now).forEach(x => out.push({ key: 'RDM' + x.name, verb: 'RD matures:', name: x.name, amount: rd.maturityValue(x), date: rd.maturityDate(x) }));
   (book.insurancePolicies || []).filter(p => !p.isArchived && p.nextDueDate && p.nextDueDate > now + 7 * DAY).forEach(p => out.push({ key: 'INSN' + p.policyName, verb: 'Premium due:', name: p.policyName, amount: p.premiumAmount, date: p.nextDueDate, rrule: 'FREQ=MONTHLY;INTERVAL=' + ({ MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[p.premiumFrequency] || 12) + ';COUNT=' + ({ MONTHLY: 24, QUARTERLY: 8, ANNUALLY: 5 }[p.premiumFrequency] || 5) }));

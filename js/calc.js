@@ -69,7 +69,7 @@ export const rd = {
 };
 
 /** deposits: [[date, amount]] (INTEREST entries already removed). rates: [{ratePercent, effectiveFrom}] */
-export function ppfEpfValue(deposits, rates, asOf = Date.now()) {
+export function ppfEpfValue(deposits, rates, asOf = Date.now(), lowest = false) {
   if (!deposits.length) return 0;
   const sortedRates = [...rates].sort((a, b) => a.effectiveFrom - b.effectiveFrom);
   if (!sortedRates.length) return deposits.reduce((s, d) => s + d[1], 0);
@@ -88,7 +88,12 @@ export function ppfEpfValue(deposits, rates, asOf = Date.now()) {
       const fifth = new Date(fyYear, 3 + m, 5, 23, 59, 0, 0).getTime();
       if (fifth > asOf) break;
       const cum = sorted.filter(d => d[0] >= fyStart && d[0] <= fifth).reduce((s, d) => s + d[1], 0);
-      yearInterest += (opening + cum) * monthlyRate;
+      let bal = opening + cum;
+      if (lowest) {   // PPF rule: interest on the lowest balance between the 5th and the end of the month (deposits after the 5th do not count)
+        const mEnd = new Date(fyYear, 3 + m + 1, 1, 0, 0, 0, 0).getTime(); let run = bal;
+        sorted.filter(d => d[0] > fifth && d[0] < mEnd && d[1] < 0).forEach(d => { run += d[1]; if (run < bal) bal = run; });
+      }
+      yearInterest += bal * monthlyRate;
     }
     const periodEnd = Math.min(fyEnd, asOf + 1);
     const depositsThisYear = sorted.filter(d => d[0] >= fyStart && d[0] < periodEnd).reduce((s, d) => s + d[1], 0);
@@ -118,4 +123,46 @@ export function loanSchedule(principal, ratePct, months, startDate) {
     bal = close;
   }
   return out;
+}
+
+// ---- Loan prepayment (same method as the Android app) ----
+const r2 = n => Math.round(n * 100) / 100;
+function tenureForEmi(balance, ratePct, emi) {
+  const r = ratePct / 12 / 100; if (r === 0) return Math.max(1, Math.ceil(balance / emi));
+  if (emi <= balance * r) return 1;
+  return Math.max(1, Math.ceil(Math.log(emi / (emi - balance * r)) / Math.log(1 + r)));
+}
+/** Returns { payments, firstEmi, months, interestLeftBefore, interestLeftAfter, saved, closes } or null.
+ *  payments = the whole new schedule: paid rows kept, the prepayment inserted, the unpaid rows rebuilt. */
+export function loanPrepay(payments, amount, date, reduceTenure, ratePct) {
+  const all = payments || [], unpaid = all.filter(p => !p.isPaid && !p.isPrepayment).sort((a, b) => a.installmentNumber - b.installmentNumber);
+  if (!unpaid.length || !(amount > 0)) return null;
+  const first = unpaid[0], r = ratePct / 12 / 100, newBal = Math.max(0, first.openingBalance - amount);
+  const before = unpaid.reduce((s, p) => s + p.interestComponent, 0);
+  const row = { installmentNumber: first.installmentNumber, dueDate: date, emiAmount: r2(amount), principalComponent: r2(amount), interestComponent: 0, openingBalance: first.openingBalance, closingBalance: r2(newBal), isPaid: true, paidDate: date, isPrepayment: true, prepaymentReduceTenure: !!reduceTenure };
+  const rest = []; let months = 0, emi = 0;
+  if (newBal > 0) {
+    months = reduceTenure ? tenureForEmi(newBal, ratePct, first.emiAmount) : unpaid.length;
+    emi = reduceTenure ? first.emiAmount : loanEmi(newBal, ratePct, months);
+    let bal = newBal, when = new Date(first.dueDate); when.setDate(1); when.setMonth(when.getMonth() - 1); const day = new Date(first.dueDate).getDate();
+    for (let i = 0; i < months; i++) {
+      when.setMonth(when.getMonth() + 1); const d = new Date(when.getFullYear(), when.getMonth(), Math.min(day, new Date(when.getFullYear(), when.getMonth() + 1, 0).getDate()));
+      const open = bal, interest = open * r; let prin = emi - interest, close = open - prin; const last = i === months - 1 || close < 0; if (last) { prin = open; close = 0; }
+      rest.push({ installmentNumber: first.installmentNumber + i, dueDate: d.getTime(), emiAmount: last ? prin + interest : emi, principalComponent: prin, interestComponent: interest, openingBalance: open, closingBalance: close, isPaid: false, paidDate: null, isPrepayment: false });
+      bal = close; }
+  }
+  const after = rest.reduce((s, p) => s + p.interestComponent, 0);
+  return { payments: [...all.filter(p => p.isPaid || p.isPrepayment), row, ...rest].sort((a, b) => a.installmentNumber - b.installmentNumber || (b.isPrepayment ? 1 : 0) - (a.isPrepayment ? 1 : 0)), firstEmi: rest[0] ? rest[0].emiAmount : 0, months, monthsBefore: unpaid.length, interestLeftBefore: before, interestLeftAfter: after, saved: before - after, closes: newBal <= 0 };
+}
+
+/** PPF entry amount with its sign: a withdrawal (DEDUCTION) always reduces the balance, whichever way it was typed or saved. */
+export const ppfAmt = d => d.type === 'DEDUCTION' ? -Math.abs(d.amount) : d.amount;
+
+/** EPF contributions split into: pairs (date, signed amount) that earn interest [employee+employer deposits and withdrawals],
+ *  eeP (balance incl. credited interest) and pension (plain total, no interest). */
+export function epfParts(all) {
+  const pairs = all.filter(c => c.tileType === 'EMPLOYEE_EMPLOYER' || c.tileType === 'WITHDRAWAL').map(c => [c.contributionDate, c.tileType === 'WITHDRAWAL' ? -Math.abs(c.amount) : c.amount]);
+  const eeP = pairs.reduce((s, p) => s + p[1], 0) + all.filter(c => c.tileType === 'INTEREST').reduce((s, c) => s + c.amount, 0);
+  const pension = all.filter(c => c.tileType === 'PENSION').reduce((s, c) => s + c.amount, 0);
+  return { pairs, eeP, pension };
 }

@@ -1,6 +1,6 @@
 // Turns the backup JSON (format "arthik-backup", schema 3) into the numbers the screens show.
 // Mirrors WealthDashboardViewModel on Android so both apps agree.
-import { fd, rd, ppfEpfValue, addMonths } from './calc.js';
+import { fd, rd, ppfEpfValue, addMonths, ppfAmt, epfParts } from './calc.js';
 
 export const CATS = [
   { key: 'fd', label: 'FD and NSC', code: 'FD', color: '#3B82F6', ill: 'fd' },
@@ -68,22 +68,20 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
 
   live(book.ppfAccounts).forEach(x => {
     const all = x.deposits || [];
-    const principal = sum(all, d => d.amount);
-    const dep = all.filter(d => d.type !== 'INTEREST').map(d => [d.depositDate, d.amount]);
-    const liveV = ppfEpfValue(dep, rates('PPF'), now);
+    const principal = sum(all, ppfAmt);
+    const dep = all.filter(d => d.type !== 'INTEREST').map(d => [d.depositDate, ppfAmt(d)]);
+    const liveV = ppfEpfValue(dep, rates('PPF'), now, true);
     add('ppf', { src: x, name: x.name, sub: [x.bankOrPostOfficeName, x.accountNumber].filter(Boolean).join(' · '), value: principal, cost: sum(dep, d => d[1]),
       lines: [`Opened ${fmtDate(x.accountOpenDate)} · ${all.length} entries`, `Interest not yet credited (not counted): ${money(Math.max(0, liveV - principal))}`,
-      (() => { const fe = fyEndOf(now), v = ppfEpfValue(dep, rates('PPF'), fe); return `Estimated interest by year end (${fmtDate(fe)}): ${money(Math.max(0, v - principal))} · balance then ${money(v)}`; })()], excluded: x.excludeFromNetWorth });
+      (() => { const fe = fyEndOf(now), v = ppfEpfValue(dep, rates('PPF'), fe, true); return `Estimated interest by year end (${fmtDate(fe)}): ${money(Math.max(0, v - principal))} · balance then ${money(v)}`; })()], excluded: x.excludeFromNetWorth });
   });
 
   live(book.epfAccounts).forEach(x => {
-    const all = x.contributions || [];
-    const ee = all.filter(c => c.tileType === 'EMPLOYEE_EMPLOYER').map(c => [c.contributionDate, c.amount]);
-    const pension = sum(all.filter(c => c.tileType === 'PENSION'), c => c.amount);
-    const eeP = sum(ee, c => c[1]);
+    const all = x.contributions || [], P = epfParts(all);
+    const ee = x.eeTransferredOut ? [] : P.pairs, eeP = x.eeTransferredOut ? 0 : P.eeP, pension = x.pensionTransferredOut ? 0 : P.pension;
     const liveV = ppfEpfValue(ee, rates('EPF'), now);
     add('epf', { src: x, name: x.name, sub: [x.companyName, x.uan ? 'UAN ' + x.uan : ''].filter(Boolean).join(' · '), value: eeP + pension, cost: eeP,
-      lines: [`Employee + employer ${money(eeP)} · Pension ${money(pension)}`, `Interest not yet credited (not counted): ${money(Math.max(0, liveV - eeP))}`,
+      lines: [...(x.eeTransferredOut || x.pensionTransferredOut ? [`Moved to another account: ${[x.eeTransferredOut ? 'employee + employer' : '', x.pensionTransferredOut ? 'pension' : ''].filter(Boolean).join(' and ')}`] : []), `Employee + employer ${money(eeP)} · Pension ${money(pension)}`, `Interest not yet credited (not counted): ${money(Math.max(0, liveV - eeP))}`,
       (() => { const fe = fyEndOf(now), v = ppfEpfValue(ee, rates('EPF'), fe); return `Estimated interest by year end (${fmtDate(fe)}): ${money(Math.max(0, v - eeP))} · employee + employer balance then ${money(v)}`; })()], excluded: x.excludeFromNetWorth });
   });
 
