@@ -424,14 +424,16 @@ function pageDashboard() {
   const d = donut(c);
   const last = (book.netWorthSnapshots || []).filter(s => s.date < Date.now() - 25 * 86400000).sort((a, b) => b.date - a.date)[0];
   const change = last && last.value ? (c.netWorth - last.value) / Math.abs(last.value) * 100 : null;
-  const tile = (href, label, code, color, ill, value, share, gain, hasEx) => h('a', { class: 'tile3d', href, style: { '--acc': color } },
+  const tile = (href, label, code, color, ill, value, share, gain, hasEx, split) => h('a', { class: 'tile3d', href, style: { '--acc': color } },
     h('div', { class: 't3-top' }, h('span', { class: 'chip round', style: { background: color } }, code), h('img', { class: 't3-ill', src: 'icons/ill/' + ill + '.svg', alt: '', width: 56, height: 56 })),
     h('div', { class: 'tname' }, label), h('div', { class: 'tval' }, value),
+    split ? h('div', { class: 't3-split' }, h('span', null, 'Included ', h('b', null, split[0])), h('span', null, 'Not included ', h('b', null, split[1]))) : null,
     h('div', { class: 't3-bar' }, h('span', { style: { width: Math.min(100, Math.max(0, share)) + '%', background: color } })),
     h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, share.toFixed(0) + '% of total'), gain !== null ? h('span', { class: 'badge ' + (gain >= 0 ? 'up' : 'down') }, pct(gain)) : (hasEx ? h('span', { class: 'excl' }, 'Some excluded') : null)));
   const tiles = mergedCats(c).filter(x => x.items.length).map(x => {
     const gain = x.cost > 0 && ['invest'].includes(x.key) ? (x.total - x.cost) / x.cost * 100 : null;
-    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, x.items.some(i => i.excluded));
+    const exc = x.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
+    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)]);
   });
   return h('div', null, bookHeader('Home', book.name), backupBanner(), installHint(), wDueBanner(book),
     h('div', { class: 'toprow' },
@@ -531,7 +533,9 @@ function syncLine(kind) {
 function pageCategory(key) {
   const c = computed(), cat = c.byKey[key] || c.cats[0];
   return h('div', null, backLink('#/dashboard', 'Home'), bookHeader(cat.label, 'Wealth'), cat.key === 'metal' ? syncLine('metal') : null,
-    h('section', null, h('div', { class: 'lbl' }, 'Counted toward Net Worth'), h('div', { class: 'big2' }, money(cat.total))),
+    (() => { const exc = cat.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
+      return h('section', null, h('div', { class: 'lbl' }, 'Total'), h('div', { class: 'big2' }, money(cat.total + exc)),
+        h('div', { class: 'hsub' }, h('span', null, 'Included in Net Worth ', h('b', null, money(cat.total))), h('span', null, 'Not included ', h('b', null, money(exc))))); })(),
     canEdit() && WSPEC[cat.key] ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: () => openWealth(cat.key, null) }, '+ Add ' + WSPEC[cat.key].noun) : null,
     canEdit() && cat.key === 'cash' ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: openCash }, 'Update cash in hand') : null,
     cat.items.length > 1 ? sortBar() : null,
