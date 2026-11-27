@@ -298,3 +298,13 @@ html,body{overflow-x:hidden;max-width:100%}
 .cashline{display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:15px}.cashline.big{font-size:18px;border-top:1px solid var(--line);margin-top:8px;padding-top:12px}
 
 .t3-split{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;color:var(--mute,#6b7280);margin:2px 0 4px}.t3-split b{font-weight:600;color:var(--ink,inherit)}
+
+.ordot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#F59E0B;margin-left:5px;vertical-align:middle}.layout>.nav .ordot{position:absolute;top:6px;left:50%;margin-left:16px}.ttag.warn{background:#FEF3C7;color:#92400E;border-color:#F59E0B}[data-theme=dark] .ttag.warn{background:#4A3A12;color:#FCD34D}
+
+/* Phones zoom the page when a field smaller than 16px is tapped (e.g. the password box) and stay zoomed. Keep every field at 16px. */
+input,select,textarea{font-size:16px}
+input[type=password],input[type=file],select{box-sizing:border-box;max-width:100%}
+
+/* wealth edit form: tabs and tappable entries */
+.erow.clk{cursor:pointer;border-radius:8px;padding-left:6px;padding-right:6px}.erow.clk:hover{background:var(--soft)}.erow.on{background:var(--soft);outline:2px solid var(--pri)}
+.sheet .tabrow{margin-bottom:6px}

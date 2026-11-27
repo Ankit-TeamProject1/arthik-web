@@ -280,12 +280,13 @@ function route() {
   else body = pageDashboard();
   const active = ['cat', 'invest'].includes(page) ? 'dashboard' : ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : page === 'cards' ? 'liabilities' : (NAV.find(n => n.id === page) ? page : 'dashboard');
   const dueN = !book ? 0 : isExp ? dueRules(book).length : wDue(book, true).length;
-  const mkNav = (list, act) => h('nav', { class: 'nav', 'aria-label': 'Main' }, list.map(n => h('a', { href: '#/' + n.id, class: n.id === act ? 'on' : '', 'aria-current': n.id === act ? 'page' : null }, h('span', { class: 'dot' }), n.label, n.id === 'recurring' && dueN ? h('span', { class: 'reddot', 'aria-label': dueN + ' due' }) : null)));
+  const DG = !isExp && book ? dueGroups(book) : { byCat: {}, byNav: {} };
+  const mkNav = (list, act) => h('nav', { class: 'nav', 'aria-label': 'Main' }, list.map(n => h('a', { href: '#/' + n.id, class: n.id === act ? 'on' : '', 'aria-current': n.id === act ? 'page' : null }, h('span', { class: 'dot' }), n.label, n.id === 'recurring' && dueN ? h('span', { class: 'reddot', 'aria-label': dueN + ' due' }) : null, !isExp && n.id !== 'dashboard' && n.id !== 'recurring' && (n.id === 'more' ? DG.byNav.rent : DG.byNav[n.id]) ? h('span', { class: 'ordot', 'aria-label': 'something is due' }) : null)));
   const mList = isExp ? NAV_EM : NAV_WM, mActive = mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest'].includes(page) ? 'dashboard' : 'more');
   const nav = mkNav(mList, mActive), sideNav = mkNav(NAV, active);
   const brandRow = () => h('div', { class: 'brand sm' }, h('img', { class: 'logo', src: 'icons/logo.png', alt: '', width: 40, height: 40 }), h('div', { class: 'brandname' }, 'Arthik'));
   const side = h('aside', { class: 'side' }, brandRow(), h('div', { class: 'bookbox' }, bookPicker()), sideNav);
-  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
+  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), (!isExp && canEdit() && ['dashboard', 'cat', 'invest', 'liabilities', 'goals', 'rent'].includes(page) ? h('button', { class: 'fab', 'aria-label': 'Add something', onclick: () => wealthFab(page, arg) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
   decorate(page);
   window.scrollTo(0, 0);
   if (isExp && canEdit() && !dueSeen.has(book.name)) { dueSeen.add(book.name); if (dueRules(book).length) setTimeout(showDue, 300); }
@@ -355,7 +356,7 @@ const mask = (t) => (hidden() ? '••••••' : t);
 function pageMore() {
   const book = currentBook(), isExp = book.bookType === 'EXPENSE', c = computed();
   const links = isExp ? [['#/insights', 'Insights', 'This month vs last, charts, print'], ['#/budgets', 'Budgets', 'Monthly limits per category'], ['#/calendar', 'Calendar reminders', 'Add due dates to Google Calendar (optional)'], ['#/settings', 'Settings', 'Accounts, categories, backup, theme'], ['#/trash', 'Recently deleted', trashItems(book).length + ' item(s) you can restore']]
-    : [['#/insights', 'Insights & health', 'Financial health, Net Worth chart, print'], ['#/goals', 'Goals', 'Savings goals and progress'], ['#/rent', 'Rent', 'Properties you rent out'], ['#/calendar', 'Calendar reminders', 'Add due dates to Google Calendar (optional)'], ['#/settings', 'Settings', 'Backup, theme, your data file'], ['#/trash', 'Recently deleted', trashItems(book).length + ' item(s) you can restore']];
+    : [['#/insights', 'Insights & health', 'Financial health, Net Worth chart, print'], ['#/goals', 'Goals', 'Savings goals and progress'], ['#/rent', 'Rent', 'Properties you rent out' + (dueGroups(book).byNav.rent ? ' · ' + dueGroups(book).byNav.rent + ' due' : '')], ['#/calendar', 'Calendar reminders', 'Add due dates to Google Calendar (optional)'], ['#/settings', 'Settings', 'Backup, theme, your data file'], ['#/trash', 'Recently deleted', trashItems(book).length + ' item(s) you can restore']];
   return h('div', null, bookHeader('More', book.name), h('div', { class: 'list' }, links.map(([href, t, sub]) => h('a', { class: 'item clk morelink', href }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, t), h('div', { class: 'ival' }, '›')), h('div', { class: 'isub' }, sub)))));
 }
 // ---------- Insights (v0.8): month comparison, charts, financial health, print ----------
@@ -424,16 +425,18 @@ function pageDashboard() {
   const d = donut(c);
   const last = (book.netWorthSnapshots || []).filter(s => s.date < Date.now() - 25 * 86400000).sort((a, b) => b.date - a.date)[0];
   const change = last && last.value ? (c.netWorth - last.value) / Math.abs(last.value) * 100 : null;
-  const tile = (href, label, code, color, ill, value, share, gain, hasEx, split) => h('a', { class: 'tile3d', href, style: { '--acc': color } },
+  const tile = (href, label, code, color, ill, value, share, gain, hasEx, split, dueN, cover) => h('a', { class: 'tile3d', href, style: { '--acc': color } },
     h('div', { class: 't3-top' }, h('span', { class: 'chip round', style: { background: color } }, code), h('img', { class: 't3-ill', src: 'icons/ill/' + ill + '.svg', alt: '', width: 56, height: 56 })),
-    h('div', { class: 'tname' }, label), h('div', { class: 'tval' }, value),
+    h('div', { class: 'tname' }, label, dueN ? h('span', { class: 'ttag warn' }, dueN + ' due') : null), h('div', { class: 'tval' }, value),
     split ? h('div', { class: 't3-split' }, h('span', null, 'Included ', h('b', null, split[0])), h('span', null, 'Not included ', h('b', null, split[1]))) : null,
+    cover ? h('div', { class: 't3-split' }, h('span', null, 'Life cover ', h('b', null, cover[0])), h('span', null, 'Health cover ', h('b', null, cover[1]))) : null,
     h('div', { class: 't3-bar' }, h('span', { style: { width: Math.min(100, Math.max(0, share)) + '%', background: color } })),
     h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, share.toFixed(0) + '% of total'), gain !== null ? h('span', { class: 'badge ' + (gain >= 0 ? 'up' : 'down') }, pct(gain)) : (hasEx ? h('span', { class: 'excl' }, 'Some excluded') : null)));
+  const DUE = dueGroups(book);
   const tiles = mergedCats(c).filter(x => x.items.length).map(x => {
     const gain = x.cost > 0 && ['invest'].includes(x.key) ? (x.total - x.cost) / x.cost * 100 : null;
     const exc = x.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
-    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)]);
+    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)], DUE.byCat[x.key], x.key === 'insurance' && (c.insurance.life || c.insurance.health) ? [mask(money(c.insurance.life)), mask(money(c.insurance.health))] : null);
   });
   return h('div', null, bookHeader('Home', book.name), backupBanner(), installHint(), wDueBanner(book),
     h('div', { class: 'toprow' },
@@ -442,11 +445,12 @@ function pageDashboard() {
         h('button', { class: 'eye', 'aria-pressed': hidden(), 'aria-label': hidden() ? 'Show Net Worth' : 'Hide Net Worth', onclick: () => { setHidden(!hidden()); route(); } }, hidden() ? 'Show' : 'Hide')),
       h('div', { class: 'big' }, mask(money(c.netWorth))),
       h('div', { class: 'hsub' }, h('span', null, 'Assets ', h('b', null, mask(money(c.assets)))), h('span', null, 'Liabilities ', h('b', null, mask(money(c.liabTotal))))),
+      c.insurance && c.insurance.life > 0 ? h('div', { class: 'tnote' }, 'Life cover ', h('b', null, mask(money(c.insurance.life))), ' · protection only, not counted in Net Worth') : null,
       change !== null && !hidden() ? h('div', { class: 'tnote ' + (change >= 0 ? 'up' : 'down') }, pct(change) + ' vs about a month ago') : null,
       hidden() ? null : trend(book, c.netWorth)),
     h('section', { class: 'card alloc' }, d.svg, h('ul', { class: 'legend' }, d.parts.sort((a, b) => b.total - a.total).map(p => h('li', null, h('span', { class: 'sw', style: { background: p.color } }), `${p.label} ${(p.total / d.tot * 100).toFixed(1)}%`))))),
     healthCard(book, false),
-    h('div', { class: 'irow' }, h('h2', null, 'Categories'), canEdit() ? h('button', { class: 'btn primary', type: 'button', onclick: openAddAnything }, '+ Add new') : null), h('div', { class: 'grid g3d' }, tiles),
+    h('div', { class: 'irow' }, h('h2', null, 'Categories'), null), h('div', { class: 'grid g3d' }, tiles),
     comingUp(book),
     h('div', { class: 'small' }, 'Prices are the last ones saved. Use Refresh prices on Investments to update them.'));
 }
@@ -455,6 +459,15 @@ function pageDashboard() {
 const ADD_LIST = [['fd', 'Fixed deposit / NSC'], ['rd', 'Recurring deposit'], ['ppf', 'PPF account'], ['epf', 'EPF account'], ['nps', 'NPS'], ['apy', 'Atal Pension (APY)'], ['hold', 'Investment holding (stocks, funds, ETF…)'],
   ['insurance', 'Insurance policy'], ['metal', 'Gold / silver'], ['asset', 'Property, vehicle or other asset'], ['bank', 'Bank balance'], ['receivable', 'Money I lent to someone'],
   ['kametti', 'Kametti / committee'], ['liability', 'Money I owe (one payment)'], ['loan', 'Bank loan with EMIs'], ['card', 'Credit card'], ['rent', 'Rented property'], ['goal', 'Goal']];
+function wealthFab(page, arg) {   // the round + on Wealth screens: adds the kind you are looking at, else asks what to add
+  if (page === 'cat' && arg === 'cash') return openCash();
+  if (page === 'cat' && WSPEC[arg]) return openWealth(arg, null);
+  if (page === 'invest') return openWealth('hold', null);
+  if (page === 'liabilities') return openAddLiability();
+  if (page === 'goals') return openWealth('goal', null);
+  if (page === 'rent') return openWealth('rent', null);
+  openAddAnything();
+}
 function openAddAnything() {
   sheetForm('What do you want to add?', api => h('div', { class: 'stack' }, ADD_LIST.filter(([k]) => WSPEC[k]).map(([k, t]) => h('button', { type: 'button', class: 'btn big', onclick: () => { api.close(); openWealth(k, null); } }, t))));
 }
@@ -536,6 +549,8 @@ function pageCategory(key) {
     (() => { const exc = cat.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
       return h('section', null, h('div', { class: 'lbl' }, 'Total'), h('div', { class: 'big2' }, money(cat.total + exc)),
         h('div', { class: 'hsub' }, h('span', null, 'Included in Net Worth ', h('b', null, money(cat.total))), h('span', null, 'Not included ', h('b', null, money(exc))))); })(),
+    cat.key === 'insurance' ? h('div', { class: 'card' }, h('div', { class: 'hsub' }, h('span', null, 'Life cover ', h('b', null, money(c.insurance.life))), h('span', null, 'Health cover ', h('b', null, money(c.insurance.health))), h('span', null, 'Premiums per year ', h('b', null, money(c.insurance.premiumYear)))),
+      h('p', { class: 'small' }, 'Cover is protection, not money you hold, so it is not part of Net Worth. Only the surrender or fund value counts. Your policies are also listed in Bima Central (the insurance repository). ', h('a', { href: 'https://app.bimacentral.in/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Bima Central'), ' to check them, then add or update them here.')) : null,
     canEdit() && WSPEC[cat.key] ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: () => openWealth(cat.key, null) }, '+ Add ' + WSPEC[cat.key].noun) : null,
     canEdit() && cat.key === 'cash' ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: openCash }, 'Update cash in hand') : null,
     cat.items.length > 1 ? sortBar() : null,
@@ -877,7 +892,7 @@ function pageRent() {
       return h('div', { class: 'item' + (canEdit() ? ' clk' : ''), role: canEdit() ? 'button' : null, tabindex: canEdit() ? 0 : null, onclick: canEdit() ? () => openWealth('rent', { src: r }) : null }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, r.propertyName), h('div', { class: 'ival' }, money(r.monthlyRent) + '/mo')),
         h('div', { class: 'isub' }, [r.tenantName, r.tenantPhone].filter(Boolean).join(' · ')),
         h('div', { class: 'iline' }, `Shift date ${fmtDate(r.startDate)} · security deposit ${money(r.securityDeposit)}`),
-        pays.slice(0, 3).map(p => h('div', { class: 'isub' }, `Received ${fmtDate(p.receivedDate)} · ${money(p.amount)} · ${p.paymentMode.toLowerCase()}`)));
+        pays.length ? h('div', { class: 'isub' }, `Last received ${fmtDate(pays[0].receivedDate)} · ${money(pays[0].amount)}` + (pays.length > 1 ? ` · ${pays.length} in all (tap to see)` : '')) : h('div', { class: 'isub' }, 'Nothing received yet'));
     })) : h('p', null, 'No rented properties.'));
 }
 
@@ -1278,6 +1293,7 @@ const COMPOUND = [['MONTHLY', 'Monthly'], ['QUARTERLY', 'Quarterly'], ['ANNUALLY
 const fdDays = s => ((+s._ty || 0) * 12 + (+s._tm || 0)) * 30.4375 + (+s._td || 0);
 const fdAutoWhy = s => s.payoutMode === 'PAYOUT' ? 'interest is paid out regularly, so it works as simple interest.' : (fdDays(s) > 0 && fdDays(s) < 180 ? 'a short FD (under 180 days) normally uses simple interest.' : 'a cumulative FD compounds, usually every quarter.');
 function fdAuto(s) { s.interestType = s.payoutMode === 'PAYOUT' || (fdDays(s) > 0 && fdDays(s) < 180) ? 'SIMPLE' : 'COMPOUND'; if (s.interestType === 'COMPOUND' && !['MONTHLY', 'QUARTERLY', 'ANNUALLY', 'CUMULATIVE'].includes(s.compoundingFrequency)) s.compoundingFrequency = 'QUARTERLY'; }
+const INS_BASIS = { TERM: 'NONE', HEALTH: 'NONE', ULIP: 'MARKET', PENSION: 'GUARANTEED', MONEY_BACK: 'GUARANTEED', ENDOWMENT: 'BONUS', OTHER: 'OTHER' };
 const WSPEC = {
   fd: { auto: fdAuto, arr: 'fixedDeposits', nameKey: 'name', autoName: ['bankName', 'accountOrCertificateNumber'], autoHint: 'the bank name or the account / certificate number', noun: 'FD / NSC', fields: [
       F.chips('kind', 'Type', [['FD', 'Fixed Deposit'], ['NSC', 'NSC']]), F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account / certificate no.', { ph: 'e.g. 5010 or last 4 digits' }),
@@ -1298,13 +1314,13 @@ const WSPEC = {
       F.num('monthlyInstallment', 'Monthly instalment', { req: 1, min: 0.01, rs: 1 }), F.date('startDate', 'Start date', { req: 1 }), F.num('interestRate', 'Interest rate (% per year)', { req: 1 }),
       F.num('tenureMonths', 'Tenure (months)', { req: 1, int: 1, min: 1 }), F.chips('compoundingFrequency', 'Compounds', COMPOUND.slice(0, 3)),
       F.chips('autoRenewMode', 'On maturity', [['DISABLED', 'Do nothing'], ['PRINCIPAL_ONLY', 'Renew principal'], ['PRINCIPAL_PLUS_INTEREST', 'Renew with interest']]) ],
-    entries: { key: 'installments', label: 'Instalments paid', dateKey: 'installmentDate', amtLabel: 'Amount', addLabel: 'Add instalment' },
+    entries: { key: 'installments', label: 'Instalments paid', tab: 'Instalments', dateKey: 'installmentDate', amtLabel: 'Amount', addLabel: 'Add instalment' },
     make: () => ({ name: '', bankName: '', accountOrCertificateNumber: '', monthlyInstallment: '', startDate: Date.now(), interestRate: '', tenureMonths: '', compoundingFrequency: 'QUARTERLY', autoRenewMode: 'DISABLED', installments: [], isArchived: false }) },
   ppf: { arr: 'ppfAccounts', nameKey: 'name', autoName: ['bankOrPostOfficeName', 'accountNumber'], autoHint: 'the bank / post office name or the account number', noun: 'PPF account', fields: [
       F.pick('bankOrPostOfficeName', 'Bank / post office name', 'bank'), F.text('accountNumber', 'Account no.'), F.date('accountOpenDate', 'Account opened on', { req: 1 }) ],
     extra: (st, paint, api, isEdit, src) => ppfTransferPanel(st, src),
     after: (b, tgt, st) => ppfTransferApply(b, tgt, st),
-    entries: { key: 'deposits', label: 'Deposits, interest and withdrawals', dateKey: 'depositDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'type', types: [['DEPOSIT', 'Deposit'], ['INTEREST', 'Interest credited'], ['DEDUCTION', 'Withdrawal']] },
+    entries: { key: 'deposits', label: 'Deposits, interest and withdrawals', tab: 'Entries', dateKey: 'depositDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'type', types: [['DEPOSIT', 'Deposit'], ['INTEREST', 'Interest credited'], ['DEDUCTION', 'Withdrawal']] },
     make: () => ({ name: '', bankOrPostOfficeName: '', accountNumber: '', accountOpenDate: Date.now(), deposits: [], isArchived: false }) },
   epf: { arr: 'epfAccounts', nameKey: 'name', autoName: ['companyName', 'pfAccountNumber'], autoHint: 'the company name or the PF account number', noun: 'EPF account', fields: [
       F.text('companyName', 'Company name', { ph: 'e.g. Acme Ltd' }), F.text('pfAccountNumber', 'PF account no.'), F.text('uan', 'UAN (optional)'), F.date('accountOpenDate', 'Account opened on', { req: 1 }),
@@ -1312,7 +1328,7 @@ const WSPEC = {
     pre: st => { st._day = st.recurringDepositDate ? String(new Date(st.recurringDepositDate).getDate()) : ''; },
     check: rec => rec._day != null && (rec._day < 1 || rec._day > 31) ? 'The day of month must be between 1 and 31.' : '',
     post: rec => { if (rec._day) { const n = new Date(), d = new Date(n.getFullYear(), n.getMonth(), 1, 12); d.setDate(Math.min(rec._day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); rec.recurringDepositDate = d.getTime(); } else rec.recurringDepositDate = null; delete rec._day; },
-    entries: { key: 'contributions', label: 'Contributions', dateKey: 'contributionDate', amtLabel: 'Amount', addLabel: 'Add contribution', typeKey: 'tileType', types: [['EMPLOYEE_EMPLOYER', 'Employee + employer'], ['PENSION', 'Pension'], ['INTEREST', 'Interest credited'], ['WITHDRAWAL', 'Withdrawal']], extra: { isTransfer: false },
+    entries: { key: 'contributions', label: 'Contributions', tab: 'Entries', dateKey: 'contributionDate', amtLabel: 'Amount', addLabel: 'Add contribution', typeKey: 'tileType', types: [['EMPLOYEE_EMPLOYER', 'Employee + employer'], ['PENSION', 'Pension'], ['INTEREST', 'Interest credited'], ['WITHDRAWAL', 'Withdrawal']], extra: { isTransfer: false },
       help: 'Withdrawals and interest apply to the employee + employer balance only.' },
     extra: (st, paint, api, isEdit, src) => epfTransferPanel(st, src),
     after: (b, tgt, st) => epfTransferApply(b, tgt, st),
@@ -1342,7 +1358,8 @@ Object.assign(WSPEC, {
       F.num('_sipAmt', 'Monthly SIP amount (optional)', { nullable: 1, rs: 1 }), F.date('_sipStart', 'SIP first date', { opt: 1 }), F.chips('_sipHeld', 'SIP status', [['false', 'Running'], ['true', 'Held (paused)']]) ],
     pre: st => { st._sipAmt = st.sip ? String(st.sip.sipAmount) : ''; st._sipStart = st.sip ? st.sip.startDate : null; st._sipHeld = String(!!(st.sip && st.sip.isHeld)); },
     check: rec => rec._sipAmt != null && rec._sipAmt > 0 && !rec._sipStart ? 'Choose the SIP first date (the day of month it is taken).' : '',
-    entries: { key: 'entries', label: 'Purchases', inputs: [{ k: 'invested', label: 'Amount invested' }, { k: 'nav', label: 'NAV on that day' }], addLabel: 'Add purchase', typeKey: 'isSip', boolType: 1, types: [['false', 'One-time'], ['true', 'SIP']],
+    entries: { key: 'entries', label: 'Purchases', tab: 'Purchases', inputs: [{ k: 'invested', label: 'Amount invested' }, { k: 'nav', label: 'NAV on that day' }], addLabel: 'Add purchase', typeKey: 'isSip', boolType: 1, types: [['false', 'One-time'], ['true', 'SIP']],
+      read: e => ({ vals: { invested: String(e.investedAmount), nav: String(e.navAtPurchase) }, type: String(!!e.isSip) }),
       build: ne => { const inv = +ne.vals.invested, nav = +ne.vals.nav; if (!(inv > 0) || !(nav > 0)) return 'Enter the amount invested and the NAV (both above zero).';
         return { investedAmount: Math.round(inv * 100) / 100, navAtPurchase: nav, unitsAllotted: Math.round(inv / nav * 1000) / 1000, purchaseDate: tsOf(ne.date), isSip: ne.type === 'true' }; },
       dateKey: 'purchaseDate', line: e => `${money(e.investedAmount)} · ${e.unitsAllotted} units @ ${e.navAtPurchase}`, sipKey: 'isSip' },
@@ -1370,13 +1387,26 @@ Object.assign(WSPEC, {
     make: () => ({ uid: newUid(), broker: '', accountId: '', sip: null, entries: [], kind: 'STOCK', plan: '', option: '', amfi: '', folio: '', name: '', isin: '', units: '', avgPrice: '', price: null, priceDate: null, tag: '', isArchived: false }) },
   insurance: { arr: 'insurancePolicies', nameKey: 'policyName', noun: 'insurance policy', fields: [
       F.text('policyName', 'Policy name', { req: 1, ph: 'e.g. HDFC Term Plan' }), F.pick('insurerName', 'Insurance company', 'insurer', { req: 1 }), F.text('policyNumber', 'Policy no. (optional)'),
-      F.chips('policyType', 'Type', [['TERM', 'Term'], ['HEALTH', 'Health'], ['ENDOWMENT', 'Endowment'], ['MONEY_BACK', 'Money back'], ['ULIP', 'ULIP']]),
-      F.num('sumAssured', 'Sum assured', { req: 1, rs: 1, zero: 1 }), F.num('premiumAmount', 'Premium', { req: 1, rs: 1, zero: 1 }), F.chips('premiumFrequency', 'Paid', FREQ3),
-      F.date('startDate', 'Start date (optional)', { opt: 1 }), F.date('nextDueDate', 'Next premium due (optional)', { opt: 1 }), F.date('maturityDate', 'Maturity date (optional)', { opt: 1 }),
-      F.chips('hasCashValue', 'Has a cash / surrender value?', [['true', 'Yes'], ['false', 'No']]), F.num('currentSurrenderValue', 'Surrender value now', { rs: 1, zero: 1, show: s => s.hasCashValue === 'true' }) ],
-    pre: st => { st.hasCashValue = String(!!st.hasCashValue); },
-    post: (rec) => { rec.hasCashValue = rec.hasCashValue === 'true'; if (!rec.hasCashValue) rec.currentSurrenderValue = 0; },
-    make: () => ({ policyName: '', policyNumber: '', insurerName: '', policyType: 'TERM', startDate: null, maturityDate: null, sumAssured: '', premiumAmount: '', premiumFrequency: 'ANNUALLY', premiumPaymentTermYears: null, nextDueDate: null, hasCashValue: false, currentSurrenderValue: 0, isArchived: false }) },
+      F.chips('policyType', 'Type', [['TERM', 'Term'], ['HEALTH', 'Health'], ['ENDOWMENT', 'Endowment'], ['MONEY_BACK', 'Money back'], ['ULIP', 'ULIP'], ['PENSION', 'Pension / annuity'], ['OTHER', 'Other']]),
+      F.chips('payBasis', 'How does it pay?', [['NONE', 'No return (protection only)'], ['GUARANTEED', 'Guaranteed amounts'], ['BONUS', 'Bonus-linked'], ['MARKET', 'Market-linked'], ['OTHER', 'Own formula']]),
+      F.num('sumAssured', st => st.policyType === 'HEALTH' ? 'Sum insured' : 'Sum assured', { req: 1, rs: 1, zero: 1 }),
+      F.num('deathBenefit', 'Death benefit, if different from sum assured (optional)', { nullable: 1, rs: 1, show: s => s.policyType !== 'HEALTH' }),
+      F.num('premiumAmount', 'Premium', { req: 1, rs: 1, zero: 1 }), F.chips('premiumFrequency', 'Paid', FREQ3),
+      F.date('startDate', 'Start date (optional)', { opt: 1 }), F.date('nextDueDate', 'Next premium due (optional)', { opt: 1 }), F.date('premiumEndDate', 'Last premium date (optional) — when you stop paying', { opt: 1 }), F.date('maturityDate', 'Maturity / policy end date (optional) — when the policy ends or pays out', { opt: 1 }),
+      F.num('bonusSoFar', 'Bonus added so far (optional)', { nullable: 1, rs: 1, show: s => s.payBasis === 'BONUS' }),
+      F.num('maturityAmount', 'Expected amount at maturity (optional)', { nullable: 1, rs: 1, show: s => s.payBasis === 'BONUS' || s.payBasis === 'OTHER' || s.payBasis === 'GUARANTEED' }),
+      F.text('formulaNote', 'How it pays out (your own note)', { ph: 'e.g. 10x annual premium at age 60', show: s => s.payBasis === 'OTHER' }),
+      F.chips('hasCashValue', 'Has a cash / surrender value?', [['true', 'Yes'], ['false', 'No']], { show: s => s.payBasis !== 'MARKET' }),
+      F.num('currentSurrenderValue', st => st.payBasis === 'MARKET' ? 'Fund value now' : 'Surrender value now', { rs: 1, zero: 1, show: s => s.payBasis === 'MARKET' || s.hasCashValue === 'true' }),
+      F.text('nominee', 'Nominee (optional)') ],
+    pre: st => { st.hasCashValue = String(!!st.hasCashValue); if (!st.payBasis) st.payBasis = INS_BASIS[st.policyType] || 'NONE'; if (st.deathBenefit == null) st.deathBenefit = ''; if (st.bonusSoFar == null) st.bonusSoFar = ''; if (st.maturityAmount == null) st.maturityAmount = ''; },
+    fix: st => { if (st._pt !== undefined && st._pt !== st.policyType && INS_BASIS[st.policyType]) st.payBasis = INS_BASIS[st.policyType]; st._pt = st.policyType; },
+    check: rec => rec.premiumEndDate && rec.maturityDate && rec.premiumEndDate > rec.maturityDate ? 'The last premium date cannot be after the maturity date.' : '',
+    post: (rec, st, src) => { rec.hasCashValue = rec.payBasis === 'MARKET' || rec.hasCashValue === 'true'; if (!rec.hasCashValue) rec.currentSurrenderValue = 0; if (rec.payBasis !== 'GUARANTEED') rec.payouts = [];
+      ['deathBenefit', 'bonusSoFar', 'maturityAmount'].forEach(k => { if (rec[k] === undefined) rec[k] = null; }); if (rec.formulaNote === undefined) rec.formulaNote = ''; rec.nominee = rec.nominee || '';
+      if (rec.hasCashValue && (!src || +src.currentSurrenderValue !== +rec.currentSurrenderValue || !src.hasCashValue)) rec.valueUpdatedAt = Date.now(); },
+    entries: { key: 'payouts', label: 'Payouts you will receive', tab: 'Payouts', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add payout', show: st => st.payBasis === 'GUARANTEED', extra: { received: false } },
+    make: () => ({ policyName: '', policyNumber: '', insurerName: '', policyType: 'TERM', payBasis: 'NONE', startDate: null, maturityDate: null, premiumEndDate: null, sumAssured: '', deathBenefit: null, premiumAmount: '', premiumFrequency: 'ANNUALLY', premiumPaymentTermYears: null, nextDueDate: null, bonusSoFar: null, maturityAmount: null, formulaNote: '', nominee: '', payouts: [], hasCashValue: false, currentSurrenderValue: 0, valueUpdatedAt: null, isArchived: false }) },
   metal: { arr: 'metalHoldings', idOf: x => metalLabel(x), noun: 'gold / silver', fields: [
       F.chips('metalType', 'Metal', [['GOLD', 'Gold'], ['SILVER', 'Silver']]), F.chips('caratType', 'Purity', st => st.metalType === 'SILVER' ? ['999', '925'].map(v => [v, v]) : ['24K', '22K', '18K', '14K'].map(v => [v, v])),
       F.chips('form', 'Form', [['PHYSICAL', 'Physical'], ['DIGITAL', 'Digital']]), F.num('quantityGrams', 'Quantity (grams)', { req: 1, min: 0.001 }), F.num('currentPricePerGram', 'Price per gram now', { nullable: 1, rs: 1 }) ],
@@ -1420,14 +1450,14 @@ Object.assign(WSPEC, {
       F.text('personName', 'Who owes you', { req: 1, ph: 'e.g. Rahul' }), F.text('note', 'Note (optional)', { ph: 'e.g. loan, deposit' }),
       F.num('originalAmount', 'Amount lent (optional)', { nullable: 1, rs: 1 }), F.num('currentAmount', 'Amount still to receive', { req: 1, rs: 1, zero: 1 }),
       F.num('monthlyInstallment', 'Monthly instalment (optional)', { nullable: 1, rs: 1 }), F.date('nextDueDate', 'Next instalment due on (optional)', { opt: 1 }) ],
-    entries: { key: 'repayments', label: 'Repayments received', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add repayment' },
+    entries: { key: 'repayments', label: 'Repayments received', tab: 'Repayments', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add repayment' },
     post: rec => { rec.lastUpdatedAt = Date.now(); const lent = +rec.originalAmount;   // if the amount lent is known, the balance is lent minus everything repaid
       if (lent > 0 && Array.isArray(rec.repayments)) rec.currentAmount = Math.max(0, Math.round((lent - rec.repayments.reduce((s, x) => s + (+x.amount || 0), 0)) * 100) / 100);
       if (!(rec.monthlyInstallment > 0) || !(rec.currentAmount > 0)) rec.nextDueDate = rec.currentAmount > 0 ? rec.nextDueDate : null; },
     make: () => ({ uid: newUid(), personName: '', note: '', originalAmount: null, currentAmount: '', monthlyInstallment: null, nextDueDate: null, repayments: [], lastUpdatedAt: Date.now(), isArchived: false }) },
   kametti: { arr: 'kamettiAccounts', nameKey: 'name', noun: 'Kametti', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Kametti A' }), F.num('monthlyAmount', 'Monthly amount', { req: 1, min: 0.01, rs: 1 }), F.num('totalMonths', 'Total months', { req: 1, int: 1, min: 1 }), F.date('startDate', 'Started on', { req: 1 }) ],
-    entries: { key: 'entries', label: 'Deposits and payout', dateKey: 'entryDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'isWon', types: [['false', 'Deposit'], ['true', 'Won (pot received)']],
+    entries: { key: 'entries', label: 'Deposits and payout', tab: 'Entries', dateKey: 'entryDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'isWon', types: [['false', 'Deposit'], ['true', 'Won (pot received)']],
       build: (ne, st, ents) => {
         if (ne.type === 'true') { const pot = (parseFloat(st.monthlyAmount) || 0) * (parseInt(st.totalMonths, 10) || 0); if (!(pot > 0)) return 'Fill the monthly amount and total months first; the pot is monthly amount x months.';
           if (ents.some(e => e.isWon)) return 'The Won payout is already recorded for this Kametti.'; return { amount: -Math.round(pot * 100) / 100, entryDate: tsOf(ne.date), isWon: true }; }
@@ -1494,7 +1524,7 @@ Object.assign(WSPEC, {
       F.chips('_link', 'When rent is received, also add it as income to (optional)', () => [['', 'Nowhere'], ...(S.data.books || []).filter(b => b.bookType === 'EXPENSE' && !b.isArchived).flatMap(b => (b.accounts || []).filter(a => !a.isArchived).map(a => [b.name + '||' + a.name, a.name + ' · ' + b.name]))]) ],
     pre: st => { st._link = st.linkedAccount ? st.linkedAccount.bookName + '||' + st.linkedAccount.accountName : ''; },
     post: rec => { const [bn, an] = String(rec._link || '').split('||'); rec.linkedAccount = rec._link && an ? { bookName: bn, accountName: an } : null; delete rec._link; },
-    entries: { key: 'payments', label: 'Rent and deposit received', dateKey: 'receivedDate', amtLabel: 'Amount', addLabel: 'Add received', typeKey: 'entryType', types: [['RENT', 'Rent'], ['SECURITY', 'Security deposit']], mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] },
+    entries: { key: 'payments', label: 'Rent and deposit received', tab: 'Received', dateKey: 'receivedDate', amtLabel: 'Amount', addLabel: 'Add received', typeKey: 'entryType', types: [['RENT', 'Rent'], ['SECURITY', 'Security deposit']], mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] },
       build: (ne, st, ents) => { const v = Math.round(parseFloat(ne.vals.amt) * 100) / 100; if (!(v > 0)) return 'Enter the amount received (above zero).'; const t = tsOf(ne.date); let due = t;
         if (ne.type === 'RENT' && typeof st.startDate === 'number') { const pd = rentPending({ startDate: st.startDate, payments: ents }, Date.now()).pending; if (pd.length) due = pd[0]; }
         return { amount: v, paymentMode: ne.mode, dueDate: due, receivedDate: t, entryType: ne.type }; },
@@ -1551,6 +1581,7 @@ function openWealth(key, it, preset) {
   const ent = spec.entries, ents = ent ? (st[ent.key] || []) : null; if (ent) st[ent.key] = ents;
   const inputs = ent ? (ent.inputs || [{ k: 'amt', label: ent.amtLabel || 'Amount' }]) : [];
   const ne = { date: dstr(Date.now()), vals: {}, type: ent && ent.types ? ent.types[0][0] : null, mode: ent && ent.mode ? ent.mode.opts[0][0] : null };
+  const ui = { tab: 'details', edit: null };   // which tab is open, and which entry (index) is being corrected
   const newPicks = [];
   const gType = key === 'hold' ? null : (Object.entries(GOAL_MAP).find(([, v]) => v === key) || [])[0] || null;
   const canGoal = !!gType || key === 'hold';
@@ -1558,6 +1589,7 @@ function openWealth(key, it, preset) {
   if (isEdit && canGoal) { const t0 = key === 'hold' ? (src.kind === 'MF' ? 'MUTUAL_FUND' : 'DEMAT') : gType, g0 = (book.goals || []).find(g => !g.isArchived && (g.linkedAssets || []).some(l => l.type === t0 && l.name === origName)); if (g0) gl.sel = g0.name; }
   const gl0 = gl.sel;
   sheetForm((isEdit ? 'Edit ' : 'Add ') + spec.noun, api => {
+    const fl = f => typeof f.label === 'function' ? f.label(st) : f.label;
     const fieldsBox = h('div', null), entBox = h('div', null), extraBox = h('div', null);
     const autoOf = o => (spec.autoName || []).map(k => String(o[k] == null ? '' : o[k]).trim()).filter(Boolean).join(' ');
     const prev = h('div', { class: 'small prevname' });
@@ -1566,12 +1598,12 @@ function openWealth(key, it, preset) {
         let ctl;
         if (f.t === 'note') { const t = f.text(st); return t ? h('div', { class: 'small autonote' }, t) : null; }
         if (f.t === 'chips') { const o = typeof f.opts === 'function' ? f.opts(st) : f.opts; ctl = chipRow(o, () => st[f.k], v => { st[f.k] = v; if (spec.auto) { if (f.k === 'payoutMode') st._auto = true; else if (f.k === 'interestType') st._auto = false; if (st._auto) spec.auto(st); } paint(); }); }
-        else if (f.t === 'date') ctl = h('input', { type: 'date', value: ds[f.k], 'aria-label': f.label, oninput: e => { ds[f.k] = e.target.value; } });
+        else if (f.t === 'date') ctl = h('input', { type: 'date', value: ds[f.k], 'aria-label': fl(f), oninput: e => { ds[f.k] = e.target.value; } });
         else if (f.t === 'pick') { const btn = h('button', { type: 'button', class: 'pickbtn' }, ''); const paintB = () => { btn.textContent = st[f.k] ? st[f.k] : 'Choose ' + (/^[aeiou]/.test(KIND_LABEL[f.kind]) ? 'an ' : 'a ') + KIND_LABEL[f.kind] + '…'; btn.className = 'pickbtn' + (st[f.k] ? '' : ' empty'); btn.append(h('span', { class: 'chev' }, '▾')); }; paintB();
           btn.onclick = () => openBankPicker(st[f.k], optionList(f.kind, S.data), (n, isNew) => { st[f.k] = n; if (isNew && !newPicks.some(x => x.kind === f.kind && sameName(x.name, n))) newPicks.push({ kind: f.kind, name: n }); paintB(); updPrev(); }, f.kind); ctl = btn; }
         else if (f.t === 'tenure') ctl = h('div', { class: 'ten3' }, [['_ty', 'Years'], ['_tm', 'Months'], ['_td', 'Days']].map(([k, l]) => h('label', { class: 'tenbox' }, h('input', { type: 'text', inputmode: 'numeric', value: st[k] || '', placeholder: '0', 'aria-label': l, autocomplete: 'off', oninput: e => { st[k] = e.target.value.replace(/\D/g, ''); if (spec.auto) { st._auto = true; paint(); } } }), h('span', null, l))));
-        else ctl = h('input', { type: 'text', value: st[f.k] == null ? '' : String(st[f.k]), inputmode: f.t === 'num' ? 'decimal' : null, placeholder: f.ph || '', 'aria-label': f.label, autocomplete: 'off', oninput: e => { st[f.k] = e.target.value; updPrev(); refreshNotes(); } });
-        return h('div', null, h('div', { class: 'flbl' }, f.label), ctl);
+        else ctl = h('input', { type: 'text', value: st[f.k] == null ? '' : String(st[f.k]), inputmode: f.t === 'num' ? 'decimal' : null, placeholder: f.ph || '', 'aria-label': fl(f), autocomplete: 'off', oninput: e => { st[f.k] = e.target.value; updPrev(); refreshNotes(); } });
+        return h('div', null, h('div', { class: 'flbl' }, fl(f)), ctl);
     };
     const wraps = spec.fields.map(() => h('div', null)); fieldsBox.append(...wraps);
     const refreshNotes = () => spec.fields.forEach((f, ix) => { if (f.t === 'note') { const n = renderField(f); wraps[ix].replaceChildren(...(n ? [n] : [])); } });
@@ -1580,6 +1612,7 @@ function openWealth(key, it, preset) {
       if (spec.auto && st._auto) spec.auto(st);
       spec.fields.forEach((f, ix) => {
         const w = wraps[ix]; const vis = !f.show || f.show(st); w.hidden = !vis; if (!vis) return;
+        if (w._done && typeof f.label === 'function') { const lb = w.querySelector('.flbl'); if (lb) lb.textContent = fl(f); }
         if (!(f.t === 'chips' || f.t === 'note') && w._done) return;
         w._done = true; const node = renderField(f); w.replaceChildren(...(node ? [node] : []));
       });
@@ -1592,20 +1625,35 @@ function openWealth(key, it, preset) {
         const add = h('button', { type: 'button', class: 'btn', onclick: () => {
           if (!ne.date) return api.fail('Choose the date of the entry.');
           let row;
-          if (ent.build) { row = ent.build(ne, st, ents); if (typeof row === 'string') return api.fail(row); }
+          if (ent.build) { row = ent.build(ne, st, ui.edit != null ? ents.filter((_, k) => k !== ui.edit) : ents); if (typeof row === 'string') return api.fail(row); }
           else { const v = Math.round(parseFloat(ne.vals.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter a date and an amount above zero for the entry.');
             row = { amount: v, [ent.dateKey]: tsOf(ne.date), ...(ent.typeKey ? { [ent.typeKey]: ne.type } : {}), ...(ent.extra || {}), ...(key === 'ppf' ? { note: '' } : {}) }; }
-          ents.push(row); ne.vals = {}; api.fail(''); paint(); } }, '+ ' + ent.addLabel);
+          if (ui.edit != null && ents[ui.edit]) { const old = ents[ui.edit]; ents[ui.edit] = { ...old, ...row, ...(old.dueDate != null && row.dueDate != null ? { dueDate: old.dueDate } : {}) }; ui.edit = null; ne.date = dstr(Date.now()); ne.vals = {}; }
+          else { ents.push(row); ne.vals = {}; }
+          api.fail(''); paint(); } }, ui.edit != null ? 'Save this entry' : '+ ' + ent.addLabel);
         const show = e => ent.line ? ent.line(e) : money(e.amount);
         const tname = e => ent.types ? ((ent.types.find(t => t[0] === String(e[ent.typeKey])) || [0, ''])[1]) : '';
-        entBox.replaceChildren(h('div', { class: 'flbl' }, ent.label + ' (' + ents.length + ')'),
+        entBox.replaceChildren(h('div', { class: 'flbl' }, ent.label),
           ent.types ? chipRow(ent.types, () => ne.type, v => { ne.type = v; }) : null,
           ent.mode ? chipRow(ent.mode.opts, () => ne.mode, v => { ne.mode = v; }) : null,
-          h('div', { class: 'two' }, h('div', null, dIn), h('div', { class: 'stack' }, ins)), h('div', { class: 'actions' }, add),
-          h('div', { class: 'erows' }, sorted.map(({ e, i }) => h('div', { class: 'erow' }, h('span', null, fmtDate(e[ent.dateKey]), tname(e) ? ' · ' + tname(e) : ''), h('b', null, show(e)),
-            h('button', { class: 'x', type: 'button', 'aria-label': 'Remove entry', onclick: () => { ents.splice(i, 1); paint(); } }, '×')))));
+          ui.edit != null ? h('div', { class: 'small autonote' }, 'Correcting an entry. Change what is wrong and tap “Save this entry”.') : null,
+          h('div', { class: 'two' }, h('div', null, dIn), h('div', { class: 'stack' }, ins)), h('div', { class: 'actions' }, add, ui.edit != null ? h('button', { type: 'button', class: 'btn', onclick: () => { ui.edit = null; ne.vals = {}; ne.date = dstr(Date.now()); api.fail(''); paint(); } }, 'Cancel') : null),
+          h('div', { class: 'erows' }, sorted.map(({ e, i }) => h('div', { class: 'erow clk' + (ui.edit === i ? ' on' : ''), role: 'button', tabindex: 0, 'aria-label': 'Edit this entry', onclick: () => startEdit(i), onkeydown: ev => { if (ev.key === 'Enter') startEdit(i); } }, h('span', null, fmtDate(e[ent.dateKey]), tname(e) ? ' · ' + tname(e) : ''), h('b', null, show(e)),
+            h('button', { class: 'x', type: 'button', 'aria-label': 'Remove entry', onclick: ev => { ev.stopPropagation(); if (!confirm('Remove this entry?')) return; ents.splice(i, 1); if (ui.edit === i) ui.edit = null; else if (ui.edit > i) ui.edit--; paint(); } }, '×')))),
+          sorted.length ? h('div', { class: 'small' }, 'Tap an entry to correct it.') : null);
+        if (boxes.ready) showTabs();
       }
     };
+    const startEdit = i => { const e = ents[i]; if (!e) return; ui.edit = i; ne.date = dstr(e[ent.dateKey]);
+      if (ent.read) { const r = ent.read(e); ne.vals = r.vals || {}; if (r.type != null) ne.type = String(r.type); if (r.mode) ne.mode = r.mode; }
+      else { ne.vals = { amt: String(Math.abs(e.amount)) }; if (ent.typeKey) ne.type = String(e[ent.typeKey]); if (ent.mode && e.paymentMode) ne.mode = e.paymentMode; }
+      api.fail(''); paint(); };
+    const boxes = { ready: false };
+    const tabs = ent ? h('div', { class: 'tabrow', role: 'tablist' }) : null, showTabs = () => {
+      if (!tabs) return; const mk = (id, label) => h('button', { type: 'button', role: 'tab', class: 'chip2' + (ui.tab === id ? ' on' : ''), 'aria-selected': String(ui.tab === id), onclick: () => { ui.tab = id; showTabs(); } }, label);
+      const has = !ent.show || ent.show(st); if (!has) ui.tab = 'details'; tabs.hidden = !has;
+      tabs.replaceChildren(mk('details', 'Details'), mk('list', (ent.tab || ent.label) + ' (' + ents.length + ')'));
+      const d = ui.tab === 'details'; [fieldsBox, extraBox, boxes.goal, boxes.nw].forEach(x => { if (x) x.hidden = !d; }); entBox.hidden = d; };
     paint();
     const save = h('button', { type: 'button', class: 'btn primary big' }, isEdit ? 'Save changes' : 'Add');
     save.onclick = () => {
@@ -1615,12 +1663,12 @@ function openWealth(key, it, preset) {
         if (f.t === 'note') continue;
         if (f.t === 'chips') { rec[f.k] = st[f.k]; continue; }
         if (f.t === 'tenure') { const y = +st._ty || 0, mo = +st._tm || 0, d = +st._td || 0; if (y * 12 + mo + d <= 0) return api.fail('Enter the tenure: years, months and/or days (any one is enough).'); if (y > 50) return api.fail('That tenure looks too long.'); rec.tenureMonths = y * 12 + mo; rec.tenureExtraDays = d; continue; }
-        if (f.t === 'date') { if (!ds[f.k]) { if (f.opt) { rec[f.k] = null; continue; } return api.fail('Choose “' + f.label + '”.'); } rec[f.k] = tsOf(ds[f.k]); continue; }
+        if (f.t === 'date') { if (!ds[f.k]) { if (f.opt) { rec[f.k] = null; continue; } return api.fail('Choose “' + fl(f) + '”.'); } rec[f.k] = tsOf(ds[f.k]); continue; }
         const raw = String(st[f.k] == null ? '' : st[f.k]).trim().replace(/,/g, '');
-        if (f.t === 'text' || f.t === 'pick') { if (f.req && !raw) return api.fail((f.t === 'pick' ? 'Choose ' : 'Enter ') + f.label.toLowerCase() + '.'); rec[f.k] = raw; continue; }
-        if (!raw) { if (f.req) return api.fail('Enter ' + f.label.toLowerCase() + '.'); rec[f.k] = f.nullable ? null : (f.def != null ? f.def : 0); continue; }
-        const v = parseFloat(raw); if (!isFinite(v)) return api.fail('“' + f.label + '” must be a number.');
-        if (f.min != null && v < f.min) return api.fail('“' + f.label + '” must be at least ' + f.min + '.'); if (!f.zero && !f.min && v < 0) return api.fail('“' + f.label + '” cannot be negative.');
+        if (f.t === 'text' || f.t === 'pick') { if (f.req && !raw) return api.fail((f.t === 'pick' ? 'Choose ' : 'Enter ') + fl(f).toLowerCase() + '.'); rec[f.k] = raw; continue; }
+        if (!raw) { if (f.req) return api.fail('Enter ' + fl(f).toLowerCase() + '.'); rec[f.k] = f.nullable ? null : (f.def != null ? f.def : 0); continue; }
+        const v = parseFloat(raw); if (!isFinite(v)) return api.fail('“' + fl(f) + '” must be a number.');
+        if (f.min != null && v < f.min) return api.fail('“' + fl(f) + '” must be at least ' + f.min + '.'); if (!f.zero && !f.min && v < 0) return api.fail('“' + fl(f) + '” cannot be negative.');
         rec[f.k] = f.int ? Math.round(v) : Math.round(v * 10000) / 10000;
       }
       if (rec.interestRate != null && rec.interestRate > 100) return api.fail('The interest rate looks too high.');
@@ -1662,7 +1710,8 @@ function openWealth(key, it, preset) {
           h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Target amount', value: gl.target, 'aria-label': 'New goal target', autocomplete: 'off', oninput: e => { gl.target = e.target.value; } })) : null);
     };
     if (canGoal) paintGoal();
-    return h('div', null, fieldsBox, extraBox, entBox, canGoal ? goalBox : null, spec.noNW ? null : toggleRow('Count in Net Worth', () => !st.excludeFromNetWorth, v => { st.excludeFromNetWorth = !v; }), h('div', { class: 'actions' }, save, extra));
+    boxes.goal = canGoal ? goalBox : null; boxes.nw = spec.noNW ? null : toggleRow('Count in Net Worth', () => !st.excludeFromNetWorth, v => { st.excludeFromNetWorth = !v; }); boxes.ready = true; showTabs();
+    return h('div', null, tabs, fieldsBox, extraBox, entBox, boxes.goal, boxes.nw, h('div', { class: 'actions' }, save, extra));
   });
 }
 // ---- PPF: move the balance of an old account into this one ----
@@ -2015,8 +2064,16 @@ function openRule(r) {
 
 // ---------- Wealth: repeating items (RD, EPF, APY, NPS, SIP, Kametti, Rent) ----------
 const rKey = it => it.arr === 'brokerHoldings' ? 'hold' : R_KEY[it.type] === 'liability' && isCard({ src: it.ref }) ? 'card' : R_KEY[it.type];
-const R_KEY = { FDMAT: 'fd', RDMAT: 'rd', PPF: 'ppf', EPF_INT: 'epf', LIAB: 'liability', INS: 'insurance', RD: 'rd', EPF_EE: 'epf', EPF_PEN: 'epf', APY: 'apy', NPS: 'nps', SIP: 'mf', KAMETTI: 'kametti', RENT: 'rent', RECV: 'receivable', FDPAY: 'fd' };
+const R_KEY = { FDMAT: 'fd', RDMAT: 'rd', PPF: 'ppf', EPF_INT: 'epf', LIAB: 'liability', INS: 'insurance', RD: 'rd', EPF_EE: 'epf', EPF_PEN: 'epf', APY: 'apy', NPS: 'nps', SIP: 'mf', KAMETTI: 'kametti', RENT: 'rent', RECV: 'receivable', FDPAY: 'fd', INSPAY: 'insurance' };
 const wKey = (bn, it) => bn + '|W|' + it.type + '|' + it.id;
+// Pending items grouped by where the person would look for them: per Home tile and per menu entry
+function dueGroups(book) {
+  const byCat = {}, byNav = {}; if (!book || book.bookType !== 'WEALTH') return { byCat, byNav };
+  wDue(book, true).forEach(i => { let k = rKey(i); if (!k) return; if (['mf', 'demat', 'hold'].includes(k)) k = 'invest';
+    byCat[k] = (byCat[k] || 0) + 1;
+    const nv = k === 'rent' ? 'rent' : ['liability', 'loan', 'card'].includes(k) ? 'liabilities' : 'dashboard'; byNav[nv] = (byNav[nv] || 0) + 1; });
+  return { byCat, byNav };
+}
 const wDue = (book, ignoreSnooze) => { const sn = snoozes(), now = Date.now(); return allDue(book, now, S.data.rateHistory || []).filter(i => ignoreSnooze || !(sn[wKey(book.name, i)] > now)); };
 function wDueBanner(book) { const n = wDue(book, true).length; return n ? h('a', { class: 'banner', href: '#/recurring' }, h('b', null, n + ' repeating item' + (n > 1 ? 's are' : ' is') + ' due.'), ' Tap to review and record.') : null; }
 function showWealthDue(ignoreSnooze) {
@@ -2044,11 +2101,11 @@ function showWealthDue(ignoreSnooze) {
         btn.textContent = it.type === 'LIAB' ? 'Mark paid' : 'Premium paid';
         body.push(h('div', { class: 'actions' }, btn)); btn.onclick = () => run(btn, 'Done ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: it.amount }, Date.now(), d)));
       } else {
-        btn.textContent = it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
+        btn.textContent = it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' || it.type === 'INSPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
         const nav = it.needsNav ? fl('NAV', inp('NAV', 'nav')) : null;
         const mode = it.type === 'RENT' ? fl('Paid by', h('select', { 'aria-label': 'How was it paid', onchange: e => { st.mode = e.target.value; } }, [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']].map(([v, l]) => h('option', { value: v, selected: v === st.mode }, l)))) : null;
         const skip = it.type === 'RECV' ? h('button', { type: 'button', class: 'btn ghost' }, 'Not received this month') : null; if (skip) skip.onclick = () => run(skip, 'Moved to next month', () => mutateWealth(b => skipInBook(b, it)));
-        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'FDPAY' ? 'Interest received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
+        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'FDPAY' ? 'Interest received' : it.type === 'INSPAY' ? 'Payout received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
         btn.onclick = () => run(btn, 'Recorded ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, nav: st.nav, mode: st.mode }, Date.now(), d)));
       }
       return h('div', { class: 'item' }, ...head, ...body); });
