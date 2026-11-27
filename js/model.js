@@ -34,6 +34,8 @@ const tenureText = (x) => { const tm = x.tenureMonths || 0, y = Math.floor(tm / 
   if (y) p.push(y + (y === 1 ? ' year' : ' years')); if (mo) p.push(mo + (mo === 1 ? ' month' : ' months')); if (d) p.push(d + (d === 1 ? ' day' : ' days')); return p.join(' ') || '0 days'; };
 const fyEndOf = (now) => { const d = new Date(now), y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return new Date(y + 1, 2, 31, 23, 59, 0, 0).getTime(); };
 
+export const COVER_KIND = { CI: 'Critical illness', AD: 'Accidental death', WOP: 'Waiver of premium', DIS: 'Disability / income benefit', HC: 'Hospital cash', OTH: 'Other' };
+export const POLICY_STATUS = { ACTIVE: 'Active', PAID_UP: 'Paid-up', LAPSED: 'Lapsed' };
 export function computeBook(book, rateHistory = [], now = Date.now()) {
   const rates = (inst) => rateHistory.filter(r => r.instrument === inst);
   const cats = {}; CATS.forEach(c => { cats[c.key] = { ...c, items: [], total: 0, cost: 0 }; });
@@ -125,10 +127,17 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
 
   live(book.insurancePolicies).forEach(x => {
     const health = x.policyType === 'HEALTH', mkt = x.payBasis === 'MARKET', hasVal = mkt || x.hasCashValue;
-    const death = !health ? (+x.deathBenefit > 0 ? +x.deathBenefit : (+x.sumAssured || 0)) : 0;
+    const pst = x.policyStatus || 'ACTIVE', inForce = pst !== 'LAPSED', xc = inForce ? (x.extraCovers || []) : [];
+    const death = !health && inForce ? (+x.deathBenefit > 0 ? +x.deathBenefit : (+x.sumAssured || 0)) : 0;
+    const overdueDays = pst === 'ACTIVE' && x.nextDueDate && !(x.premiumEndDate && x.nextDueDate > x.premiumEndDate + 86400000) ? Math.floor((now - x.nextDueDate) / 86400000) : 0;
     add('insurance', { src: x, name: x.policyName, sub: [x.insurerName, x.policyType === 'PENSION' ? 'Pension' : x.policyType].filter(Boolean).join(' · '),
-      value: hasVal ? (+x.currentSurrenderValue || 0) : 0, cover: { life: death, health: health ? (+x.sumAssured || 0) : 0 },
-      lines: [`${health ? 'Sum insured' : 'Sum assured'}: ${money(x.sumAssured)}`,
+      value: hasVal ? (+x.currentSurrenderValue || 0) : 0, cover: { life: death, health: health && inForce ? (+x.sumAssured || 0) : 0, ci: xc.filter(c => c.kind === 'CI').reduce((a, c) => a + (+c.amount || 0), 0), ad: xc.filter(c => c.kind === 'AD').reduce((a, c) => a + (+c.amount || 0), 0) },
+      lines: [...(x.policyNumber ? [`Policy no.: ${x.policyNumber}`] : []), ...(x.insuredPerson ? [`Insured: ${x.insuredPerson}`] : []),
+              ...(pst !== 'ACTIVE' ? [pst === 'PAID_UP' ? 'Status: Paid-up (no more premiums)' : 'Status: Lapsed (not counted in cover or premiums)'] : []),
+              ...(overdueDays > 0 ? [`⚠ Premium overdue by ${overdueDays} day${overdueDays === 1 ? '' : 's'}. The policy may lapse. Pay it soon, or set the status to Lapsed if it has stopped.`] : []),
+              `${health ? 'Sum insured' : 'Sum assured'}: ${money(x.sumAssured)}`,
+              ...(health && x.healthPlan ? [`Plan: ${x.healthPlan === 'FLOATER' ? 'Family floater' : 'Individual'}`] : []),
+              ...(x.extraCovers || []).map(c => `Extra cover · ${COVER_KIND[c.kind] || 'Other'}: ${money(c.amount)}${c.note ? ' · ' + c.note : ''}`),
               ...(!health && +x.deathBenefit > 0 ? [`Death benefit: ${money(x.deathBenefit)}`] : []),
               ...(x.payBasis && x.payBasis !== 'NONE' ? ['Pays: ' + ({ GUARANTEED: 'guaranteed amounts', BONUS: 'sum assured + bonus', MARKET: 'market-linked', OTHER: 'own formula' }[x.payBasis] || '')] : []),
               hasVal ? `${mkt ? 'Fund value' : 'Surrender value'}: ${money(x.currentSurrenderValue)}` + (x.valueUpdatedAt ? ' as of ' + fmtDate(x.valueUpdatedAt) : '') : 'No cash value',
@@ -136,7 +145,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
               ...(x.formulaNote ? [x.formulaNote] : []),
               ...(x.nextDueDate ? [`Next premium ${money(x.premiumAmount)} on ${fmtDate(x.nextDueDate)}`] : []),
               ...(x.premiumEndDate ? [`Premiums until ${fmtDate(x.premiumEndDate)}`] : []), ...(x.maturityDate ? [`Matures on ${fmtDate(x.maturityDate)}`] : []),
-              ...(x.nominee ? [`Nominee: ${x.nominee}`] : [])], excluded: x.excludeFromNetWorth }); });
+              ...(x.nominee ? [`Nominee: ${x.nominee}`] : []), ...(x.waitingNote ? [`Waiting period / exclusions: ${x.waitingNote}`] : [])], excluded: x.excludeFromNetWorth }); });
 
   live(book.metalHoldings).forEach(x => add('metal', { src: x, name: metalLabel(x), sub: `${x.quantityGrams} g`, value: x.quantityGrams * (x.currentPricePerGram ?? 0),
     lines: [x.currentPricePerGram == null ? 'No price saved' : `${money(x.currentPricePerGram)} per gram`], excluded: x.excludeFromNetWorth }));
@@ -166,9 +175,11 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   const list = CATS.map(c => cats[c.key]);
   const assets = sum(list, c => c.total);
   const rent = live(book.rentReceivables);
-  const insurance = { life: 0, health: 0, premiumYear: 0 };   // shown only; never part of Net Worth
-  live(book.insurancePolicies).forEach(x => { if (x.policyType === 'HEALTH') insurance.health += +x.sumAssured || 0; else insurance.life += +x.deathBenefit > 0 ? +x.deathBenefit : (+x.sumAssured || 0);
-    const stop = Math.min(x.maturityDate || Infinity, x.premiumEndDate || Infinity); if (stop > now) insurance.premiumYear += (+x.premiumAmount || 0) * ({ MONTHLY: 12, QUARTERLY: 4, ANNUALLY: 1 }[x.premiumFrequency] || 1); });
+  const insurance = { life: 0, health: 0, ci: 0, ad: 0, premiumYear: 0 };   // shown only; never part of Net Worth. Lapsed policies are left out.
+  live(book.insurancePolicies).forEach(x => { const pst = x.policyStatus || 'ACTIVE'; if (pst === 'LAPSED') return;
+    if (x.policyType === 'HEALTH') insurance.health += +x.sumAssured || 0; else insurance.life += +x.deathBenefit > 0 ? +x.deathBenefit : (+x.sumAssured || 0);
+    (x.extraCovers || []).forEach(c => { if (c.kind === 'CI') insurance.ci += +c.amount || 0; else if (c.kind === 'AD') insurance.ad += +c.amount || 0; });
+    const stop = Math.min(x.maturityDate || Infinity, x.premiumEndDate || Infinity); if (pst === 'ACTIVE' && stop > now) insurance.premiumYear += (+x.premiumAmount || 0) * ({ MONTHLY: 12, QUARTERLY: 4, ANNUALLY: 1 }[x.premiumFrequency] || 1); });
   return { insurance, cats: list, byKey: cats, assets, liabilities, liabTotal, netWorth: assets - liabTotal, rent, goals: goalProgress(book, cats, now) };
 }
 

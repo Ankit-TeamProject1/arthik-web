@@ -64,11 +64,26 @@ function makeClient({ ls, tag, key, path }) {
     if (!r.ok) throw new Error('Could not list Dropbox files (' + r.status + ').');
     const j = await r.json(); return (j.entries || []).filter(e => e['.tag'] === 'file').map(e => ({ name: e.name, path: e.path_display, size: e.size, modified: e.server_modified }));
   }
+  /** Names of the folders directly inside a folder ('' = the top of this Dropbox). */
+  async function listFolders(folder) {
+    const r = await fetch('https://api.dropboxapi.com/2/files/list_folder', { method: 'POST', headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ path: folder }) });
+    if (r.status === 409) return [];
+    if (!r.ok) throw new Error('Could not list Dropbox folders (' + r.status + ').');
+    const j = await r.json(); return (j.entries || []).filter(e => e['.tag'] === 'folder').map(e => ({ name: e.name, path: e.path_display }));
+  }
+  /** Folders at the top of this Dropbox that hold an Arthik shared file: [{ folder, path }]. */
+  async function findShared() {
+    const out = [];
+    for (const f of (await listFolders('')).slice(0, 40)) {
+      try { const fl = await list(f.path); const hit = fl.find(x => x.name === 'arthik-shared.json'); if (hit) out.push({ folder: f.name, path: hit.path }); } catch {}
+    }
+    return out;
+  }
   async function remove(p) {
     const r = await fetch('https://api.dropboxapi.com/2/files/delete_v2', { method: 'POST', headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) });
     if (!r.ok && r.status !== 409) throw new Error('Could not delete (' + r.status + ').');
   }
-  return { isSignedIn, signOut, startSignIn, complete, download, upload, list, remove, tag };
+  return { isSignedIn, signOut, startSignIn, complete, download, upload, list, listFolders, findShared, remove, tag };
 }
 
 export const personal = makeClient({ ls: 'arthik.dropbox', tag: 'me', key: () => DROPBOX_APP_KEY, path: () => DATA_PATH });

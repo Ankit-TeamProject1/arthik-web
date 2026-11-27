@@ -1,23 +1,45 @@
 import { APP_VERSION, AUTO_LOCK_MS } from './config.js';
 import * as dbx from './dropbox.js';
 import { optionList, sameName, KIND_LABEL } from './lists.js';
-import { encrypt, decrypt, isEncrypted } from './crypto.js';
+import { encrypt, decrypt, isEncrypted, recoveryInfo, addRecovery, dropRecovery, currentRecoveryKey, recoverPassword, carryRecovery } from './crypto.js';
 import { planMerge } from './merge.js';
+import { makeJewel, makeJewelBook } from './jewel.js';
 import { exportBook, planSheets } from './sheets.js';
 import { loanEmi, loanSchedule, loanPrepay, ppfEpfValue, epfParts, ppfAmt } from './calc.js';
 import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.js';
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
 import { skipInBook, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
-import { GOAL_MAP, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
+import { COVER_KIND, GOAL_MAP, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
 
 const root = document.getElementById('app');
-const S = { space: 'me', pw: null, enc: null, rev: null, modified: null, data: null, bookIdx: 0, offline: false, error: '', busy: false };
+const S = { space: 'me', sid: 'me', pw: null, enc: null, rev: null, modified: null, data: null, bookIdx: 0, offline: false, error: '', busy: false };
 const STASH = {};   // the personal file kept in memory while a shared space is open
 const cl = () => S.space === 'shared'
   ? { download: () => dbx.shared.download(), upload: (t, r) => dbx.shared.upload(t, r), isSignedIn: () => dbx.shared.isSignedIn() }
   : { download: () => dbx.download(), upload: (t, r) => dbx.upload(t, r), isSignedIn: () => dbx.isSignedIn() };
 const sharedCfg = () => dbx.sharedPath() || {};
+
+// ---------- spaces: "My data" plus any number of shared spaces, each its own encrypted file and password ----------
+const SP_KEY = 'arthik.spaces';
+const spaces = () => { try { const l = JSON.parse(localStorage.getItem(SP_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+const saveSpaces = l => { try { localStorage.setItem(SP_KEY, JSON.stringify(l)); } catch {} };
+const spaceById = id => spaces().find(x => x.id === id);
+const folderLabel = path => { const parts = String(path || '').split('/').filter(Boolean); const f = parts.length > 1 ? parts[parts.length - 2] : parts[0] || 'Shared space'; return f.replace(/^Arthik\s+/i, '') || 'Shared space'; };
+const sidOf = path => 's' + [...path.toLowerCase()].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36);
+function addSpace({ path, name, label, kind }) {
+  const l = spaces(); let sp = l.find(x => x.path.toLowerCase() === path.toLowerCase());
+  if (!sp) { sp = { id: sidOf(path), path }; l.push(sp); }
+  if (kind) sp.kind = kind; sp.path = path; sp.name = name || sp.name || ''; sp.label = (label || '').trim() || sp.label || folderLabel(path); saveSpaces(l); return sp;
+}
+function dropSpace(id) { saveSpaces(spaces().filter(x => x.id !== id)); setRemembered(id, ''); delete STASH[id]; try { const a = sharedCfg(); const sp = spaceById(id); if (!sp && a.path && !spaces().some(x => x.path === a.path)) localStorage.removeItem('arthik.shared'); } catch {} }
+function setActiveShared(sp) { try { localStorage.setItem('arthik.shared', JSON.stringify({ path: sp.path, name: sp.name })); } catch {} }
+function migrateSpaces() { const c = sharedCfg(); if (c.path && !spaces().some(x => x.path.toLowerCase() === c.path.toLowerCase())) addSpace({ path: c.path, name: c.name || '' }); }
+const spaceLabel = () => S.sid === 'me' ? 'My data' : ((spaceById(S.sid) || {}).label || 'Shared space');
+// "Remember password on this device" (off unless the person turns it on, separately for every space)
+const RP_KEY = id => 'arthik.rp.' + id;
+const remembered = id => { try { return localStorage.getItem(RP_KEY(id)) || ''; } catch { return ''; } };
+function setRemembered(id, pw) { try { pw ? localStorage.setItem(RP_KEY(id), pw) : localStorage.removeItem(RP_KEY(id)); } catch {} }
 
 // ---------- tiny DOM helper (text is always set as text, never as HTML) ----------
 // Never print the word "null": skip empty children everywhere replaceChildren / append are used.
@@ -52,7 +74,7 @@ let lockTimer = null, lastActive = Date.now();
 function touch() { lastActive = Date.now(); clearTimeout(lockTimer); if (S.data) lockTimer = setTimeout(lock, AUTO_LOCK_MS); }
 ['click', 'keydown', 'touchstart', 'scroll', 'mousemove'].forEach(e => addEventListener(e, touch, { passive: true }));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.data && Date.now() - lastActive > AUTO_LOCK_MS) lock(); });
-function lock() { dueSeen.clear(); S.data = null; S.pw = null; Object.keys(STASH).forEach(k => delete STASH[k]); closeModal(); view.cache = null; clearTimeout(lockTimer); if (S.enc) screenUnlock('Locked.'); else screenWelcome(); }
+function lock() { dueSeen.clear(); S.data = null; S.pw = null; Object.keys(STASH).forEach(k => delete STASH[k]); closeModal(); view.cache = null; clearTimeout(lockTimer); if (spaces().length) return screenSpaces('Locked.'); if (S.enc) screenUnlock('Locked.'); else screenWelcome(); }
 
 // ---------- screens: welcome / sign-in ----------
 function shell(...content) {
@@ -95,24 +117,80 @@ function screenViewFile() {
     h('button', { class: 'link', onclick: screenWelcome }, 'Back'))));
 }
 
-// ---------- household sharing: a second, separate encrypted file that several people open ----------
-async function openMine() {   // back to the personal file
-  S.space = 'me'; S.data = null; S.pw = null; S.error = '';
-  if (STASH.me) { Object.assign(S, STASH.me); delete STASH.me; if (S.data) { touch(); return route(); } }
-  screenBusy('Loading…');
-  try { const f = await dbx.download(); if (!f) return screenSetup(false); S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave(); screenUnlock(); }
-  catch (e) { const c = cacheLoad(); if (!c) { S.error = e.message; return screenWelcome(); } S.enc = c.enc; S.rev = c.rev; S.modified = c.modified; S.offline = true; screenUnlock(); }
-}
-async function openShared() {   // load the shared file, then ask for its password
-  const cfg = sharedCfg(); if (!cfg.path) return screenJoin();
-  screenBusy('Opening the shared space…');
+// ---------- spaces: open one, switch between them, remembered passwords ----------
+const snap = () => ({ space: S.space, sid: S.sid, data: S.data, pw: S.pw, enc: S.enc, rev: S.rev, modified: S.modified, bookIdx: S.bookIdx, offline: S.offline });
+const openMine = () => openSpace('me');
+async function openSpace(id) {
+  if (S.data && S.sid === id) { touch(); return route(); }                   // already the one on screen
+  if (S.data) STASH[S.sid] = snap();                                         // keep the one we are leaving, still unlocked
+  S.error = '';
+  if (STASH[id]) {                                                           // opened earlier in this session: no password again
+    const st = STASH[id]; delete STASH[id]; Object.assign(S, st);
+    if (S.space === 'shared') { const sp = spaceById(id); if (sp) setActiveShared(sp); }
+    view.cache = null; em = 0; touch(); location.hash = '#/dashboard'; return route();
+  }
+  S.data = null; S.pw = null;
+  if (id === 'me') return loadMine();
+  const sp = spaceById(id); if (!sp) return screenSpaces();
+  setActiveShared(sp);
+  screenBusy('Opening ' + sp.label + '…');
   try {
     const f = await dbx.shared.download();
-    if (!f) { S.error = 'The shared file was not found at ' + cfg.path + '. Check that the owner has shared the folder with this Dropbox account.'; return screenJoin(); }
-    if (S.data && S.space === 'me') STASH.me = { data: S.data, pw: S.pw, enc: S.enc, rev: S.rev, modified: S.modified, bookIdx: S.bookIdx, offline: S.offline };
-    S.space = 'shared'; S.data = null; S.pw = null; S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; screenUnlock();
-  } catch (e) { if (e.message === 'NOT_SIGNED_IN') { S.error = 'Please sign in to Dropbox again.'; return screenJoin(); } S.error = e.message; screenJoin(); }
+    if (!f) { S.error = 'The file for “' + sp.label + '” was not found at ' + sp.path + '. Check that the owner has shared the folder with this Dropbox account.'; return screenSpaces(); }
+    S.space = 'shared'; S.sid = id; S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; unlockOrAsk();
+  } catch (e) { if (e.message === 'NOT_SIGNED_IN') { S.error = 'Please sign in to Dropbox again.'; return screenJoin(); } S.error = e.message; screenSpaces(); }
 }
+async function loadMine() {
+  S.space = 'me'; S.sid = 'me';
+  screenBusy('Loading…');
+  try {
+    const f = await dbx.download();
+    if (!f) { S.enc = null; return screenSetup(false); }
+    S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave();
+  } catch (e) {
+    if (e.message === 'NOT_SIGNED_IN') return screenWelcome();
+    const c = cacheLoad(); if (!c) { S.error = e.message; return screenWelcome(); }
+    S.enc = c.enc; S.rev = c.rev; S.modified = c.modified; S.offline = true;
+  }
+  unlockOrAsk();
+}
+async function unlockOrAsk() { const pw = remembered(S.sid); if (pw && await tryUnlock(pw, true)) return; screenUnlock(); }
+async function tryUnlock(pwv, auto) {
+  const r = await decrypt(S.enc, pwv);
+  if (!r.ok) { if (auto) { setRemembered(S.sid, ''); S.error = 'The saved password no longer works (it may have been changed). Please enter the current one.'; } else S.error = r.reason === 'wrong' ? 'That password is not correct.' : 'This file could not be read.'; return false; }
+  try { S.data = JSON.parse(r.text); } catch { S.error = 'This file could not be read.'; return false; }
+  S.error = ''; S.pw = pwv; S.bookIdx = 0; view.cache = null; em = 0; touch(); route();
+  if (S.space === 'shared') { ensureMember(); if (isJewOnly()) { maybeSnapshot(); const sp = spaceById(S.sid); if (sp && sp.kind !== 'jew') { sp.kind = 'jew'; saveSpaces(spaces().map(x => x.id === sp.id ? sp : x)); } } } else { autoPricesOnLogin(); maybeSnapshot(); guideOnFirstRun(); }
+  return true;
+}
+const goHome = () => { S.error = ''; if (spaces().length) return screenSpaces(); if (dbx.isSignedIn()) return openSpace('me'); screenWelcome(); };
+
+// The first screen when there is more than one space: tap one, type its password, press Enter.
+function screenSpaces(note) {
+  const meIn = dbx.isSignedIn(), shIn = dbx.shared.isSignedIn();
+  const row = (id, title, sub, shared) => h('button', { class: 'srow', type: 'button', onclick: () => openSpace(id) },
+    h('span', { class: 'sico' + (shared ? ' sh' : '') }, shared === 'jew' ? '💍' : shared ? '👥' : '🔒'),
+    h('span', { class: 'stxt' }, h('b', null, title), h('small', null, sub)),
+    remembered(id) ? h('span', { class: 'srem' }, 'Remembered') : null, h('span', { class: 'sgo', 'aria-hidden': 'true' }, '›'));
+  mount(shell(card(
+    h('div', { class: 'step' }, 'YOUR SPACES'), h('h1', null, 'Choose a space'),
+    h('p', { class: 'small' }, 'Each space is its own encrypted file with its own password. Tap one to open it.'),
+    note ? h('div', { class: 'note' }, note) : null, errBox(),
+    h('div', { class: 'spaces' }, meIn ? row('me', 'My data', 'Only you · Dropbox › Apps › Arthik', false) : null,
+      spaces().map(sp => row(sp.id, sp.label, (sp.kind === 'jew' ? 'Jewellery · ' : 'Shared · ') + sp.path + (sp.name ? ' · you are ' + sp.name : ''), sp.kind === 'jew' ? 'jew' : true))),
+    !meIn ? h('button', { class: 'link', onclick: () => dbx.startSignIn().catch(e => { S.error = e.message; screenSpaces(); }) }, 'Sign in to my own Dropbox for “My data”') : null,
+    h('button', { class: 'link', onclick: () => screenJoin() }, '+ Join a shared space'),
+    h('button', { class: 'link', onclick: signOutAll }, 'Sign out of Dropbox'))));
+  S.error = '';
+}
+function signOutAll() {
+  if (!confirm('Sign out of Dropbox on this device? Remembered passwords on this device are forgotten too. Your files in Dropbox are not touched.')) return;
+  setRemembered('me', ''); spaces().forEach(sp => setRemembered(sp.id, ''));
+  dbx.signOut(); dbx.shared.signOut(); saveSpaces([]);
+  try { localStorage.removeItem('arthik.shared'); localStorage.removeItem(CACHE); } catch {}
+  Object.keys(STASH).forEach(k => delete STASH[k]); S.data = null; S.enc = null; S.pw = null; S.space = 'me'; S.sid = 'me'; closeModal(); screenWelcome();
+}
+
 async function ensureMember() {
   const me = (sharedCfg().name || '').trim(); if (!me) return;
   if ((S.data.people || []).some(p => p.name.toLowerCase() === me.toLowerCase())) return;
@@ -120,57 +198,84 @@ async function ensureMember() {
   try { await mutate(d => { d.people = d.people || []; if (d.people.length >= 5) throw new Error('This shared space already has 5 people.'); d.people.push({ name: me, joinedAt: Date.now() }); }); toast('Welcome, ' + me); } catch (e) { toast(e.message); }
 }
 function screenJoin() {
-  const cfg = sharedCfg(), signed = dbx.shared.isSignedIn(), key = dbx.sharedKey();
+  const cfg = {}, signed = dbx.shared.isSignedIn(), key = dbx.sharedKey();
   const k = h('input', { type: 'text', value: key, placeholder: 'App key of the shared Dropbox app', autocomplete: 'off', 'aria-label': 'Shared app key' });
-  const path = h('input', { type: 'text', value: cfg.path || '/Arthik Shared/arthik-shared.json', autocomplete: 'off', 'aria-label': 'Shared file path' });
-  const name = h('input', { type: 'text', value: cfg.name || '', placeholder: 'Your name (shown as “Added by”)', maxlength: 24, autocomplete: 'off', 'aria-label': 'Your name' });
+  const path = h('input', { type: 'text', value: '/Arthik Shared/arthik-shared.json', autocomplete: 'off', 'aria-label': 'Shared file path' });
+  const name = h('input', { type: 'text', value: '', placeholder: 'Your name (shown as “Added by”)', maxlength: 24, autocomplete: 'off', 'aria-label': 'Your name' });
+  const label = h('input', { type: 'text', value: '', placeholder: 'Name for this space, e.g. Household', maxlength: 30, autocomplete: 'off', 'aria-label': 'Space name' });
   const msg = h('div', { class: 'err', hidden: true }); const fail = m => { msg.textContent = m; msg.hidden = false; };
+  const found = h('div', { class: 'spaces' });
+  const findBtn = h('button', { class: 'btn', type: 'button', onclick: async () => { findBtn.disabled = true; findBtn.textContent = 'Looking…'; msg.hidden = true;
+    try { const r = await dbx.shared.findShared(); found.replaceChildren(...(r.length ? r.map(x => h('button', { class: 'srow', type: 'button', onclick: () => { path.value = x.path; if (!label.value) label.value = x.folder.replace(/^Arthik\s+(Jewellery\s*-\s*)?/i, ''); } }, h('span', { class: 'stxt' }, h('b', null, x.folder), h('small', null, x.path)))) : [h('p', { class: 'small' }, 'No Arthik folder found in this Dropbox yet. Ask the owner to share the folder with your Dropbox email, then press this again.')])); }
+    catch (e) { fail(e.message); } findBtn.disabled = false; findBtn.textContent = 'Find folders shared with me'; } }, 'Find folders shared with me');
   const go = h('button', { class: 'btn primary big' }, signed ? 'Open the shared space' : 'Sign in with Dropbox');
   go.onclick = async () => {
     msg.hidden = true;
     if (!signed) { if (!k.value.trim()) return fail('Paste the app key you were given.'); dbx.setSharedKey(k.value); return dbx.shared.startSignIn().catch(e => fail(e.message)); }
     if (!path.value.trim().startsWith('/')) return fail('The path must start with / , for example /Arthik Shared/arthik-shared.json');
     if (!name.value.trim()) return fail('Enter your name.');
-    try { localStorage.setItem('arthik.shared', JSON.stringify({ path: path.value.trim(), name: name.value.trim() })); } catch {}
-    openShared();
+    const sp = addSpace({ path: path.value.trim(), name: name.value.trim(), label: label.value }); openSpace(sp.id);
   };
   mount(shell(card(h('div', { class: 'step' }, 'SHARED SPACE'), h('h1', null, 'Join a shared space'),
     h('p', null, signed ? 'Signed in. Now say which shared file to open and who you are.' : 'The person who set up the household gives you an app key, a folder and a password. Sign in with your own Dropbox first.'),
     S.error ? h('div', { class: 'err' }, S.error) : null,
-    signed ? h('div', null, h('label', null, 'Shared file (path in your Dropbox)'), path, h('label', null, 'Your name'), name) : h('div', null, h('label', null, 'App key'), k),
+    signed ? h('div', null, findBtn, found, h('label', null, 'Shared file (path in your Dropbox)'), path, h('label', null, 'Name for this space (only on this device)'), label, h('label', null, 'Your name'), name) : h('div', null, h('label', null, 'App key'), k),
     msg, go, signed ? h('button', { class: 'link', onclick: () => { dbx.shared.signOut(); screenJoin(); } }, 'Sign out of the shared Dropbox') : null,
-    h('button', { class: 'link', onclick: () => { S.error = ''; dbx.isSignedIn() ? openMine() : screenWelcome(); } }, 'Back'))));
+    h('button', { class: 'link', onclick: goHome }, 'Back'))));
   S.error = '';
 }
 
 function screenBusy(msg) { mount(shell(card(h('p', { class: 'center-text' }, msg || 'Loading…')))); }
 
 function screenUnlock(note) {
-  const pw = h('input', { type: 'password', id: 'pw', autocomplete: 'current-password', placeholder: 'Data password', 'aria-label': 'Data password' });
+  const shared = S.space === 'shared', rem = !!remembered(S.sid), info = recoveryInfo(S.enc);
+  const pw = h('input', { type: 'password', id: 'pw', autocomplete: 'current-password', placeholder: rem ? 'Password is remembered, just press Unlock' : (shared ? 'Space password' : 'Data password'), 'aria-label': 'Password' });
+  const keep = h('input', { type: 'checkbox', id: 'keep' }); keep.checked = rem;
   const go = async () => {
-    if (!pw.value) return;
+    const v = pw.value || remembered(S.sid); if (!v) return;
     btn.disabled = true; btn.textContent = 'Unlocking…';
-    const r = await decrypt(S.enc, pw.value);
-    if (!r.ok) { S.error = r.reason === 'wrong' ? 'That password is not correct.' : 'This file could not be read.'; return screenUnlock(); }
-    try { S.data = JSON.parse(r.text); } catch { S.error = 'This file could not be read.'; return screenUnlock(); }
-    S.error = ''; S.pw = pw.value; S.bookIdx = 0; touch(); route();
-    if (S.space === 'shared') ensureMember(); else { autoPricesOnLogin(); maybeSnapshot(); guideOnFirstRun(); }
+    const ok = await tryUnlock(v, !pw.value);
+    if (!ok) return screenUnlock();
+    setRemembered(S.sid, keep.checked ? v : '');
   };
   const btn = h('button', { class: 'btn primary big', onclick: go }, 'Unlock');
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   mount(shell(card(
-    h('div', { class: 'step' }, S.space === 'shared' ? 'SHARED SPACE' : 'STEP 2 OF 2'),
-    h('h1', null, S.space === 'shared' ? 'Open the shared space' : 'Unlock your data'),
-    h('div', { class: 'meta' }, 'File: ', h('b', null, S.space === 'shared' ? sharedCfg().path : 'Apps/Arthik/arthik-data.json'), S.modified ? ' · saved ' + new Date(S.modified).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''),
+    h('div', { class: 'step' }, shared ? 'SHARED SPACE' : (spaces().length ? 'MY DATA' : 'STEP 2 OF 2')),
+    h('h1', null, shared ? spaceLabel() : 'Unlock your data'),
+    h('div', { class: 'meta' }, 'File: ', h('b', null, shared ? sharedCfg().path : 'Apps/Arthik/arthik-data.json'), S.modified ? ' · saved ' + new Date(S.modified).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''),
     S.offline ? h('div', { class: 'note' }, 'Dropbox could not be reached — showing your last saved copy.') : null,
     note ? h('div', { class: 'note' }, note) : null,
     errBox(),
-    h('label', { for: 'pw' }, S.space === 'shared' ? 'Shared space password' : 'Data password'), pw, btn,
-    h('div', { class: 'small' }, 'The password never leaves your device. If it is forgotten, the file cannot be recovered. The app locks itself after 5 minutes of inactivity.'),
-    S.space === 'shared' && dbx.isSignedIn() ? h('button', { class: 'link', onclick: openMine }, 'Open my own data instead') : null,
-    h('button', { class: 'link', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { if (S.space === 'shared') { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} S.space = 'me'; if (dbx.isSignedIn()) return openMine(); } else dbx.signOut(); S.enc = null; screenWelcome(); } } }, 'Sign out of Dropbox'),
+    h('label', { for: 'pw' }, shared ? 'Space password' : 'Data password'), pw,
+    h('label', { class: 'chk', for: 'keep' }, keep, h('span', null, 'Remember this password on this device')),
+    btn,
+    h('div', { class: 'small' }, info.has ? 'The password never leaves your device. The app locks itself after 5 minutes of inactivity.' : 'The password never leaves your device. No recovery key is set for this file, so if the password is forgotten it cannot be recovered. You can set one inside, under Settings. The app locks itself after 5 minutes of inactivity.'),
+    info.has ? h('button', { class: 'link', onclick: screenRecover }, 'Forgot password?') : null,
+    spaces().length ? h('button', { class: 'link', onclick: () => screenSpaces() }, '‹ All spaces') : null,
+    h('button', { class: 'link', onclick: signOutAll }, 'Sign out of Dropbox'),
   )));
   setTimeout(() => pw.focus(), 50);
+}
+// Forgot the password: the recovery key (set earlier, inside the app) opens the file, then a new password can be chosen.
+function screenRecover() {
+  const info = recoveryInfo(S.enc);
+  const k = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Your recovery key', 'aria-label': 'Recovery key' });
+  const msg = h('div', { class: 'err', hidden: true });
+  const go = async () => {
+    if (!k.value.trim()) return; msg.hidden = true; btn.disabled = true; btn.textContent = 'Checking…';
+    const pwv = await recoverPassword(S.enc, k.value);
+    if (!pwv) { msg.textContent = 'That recovery key is not correct.'; msg.hidden = false; btn.disabled = false; btn.textContent = 'Unlock with recovery key'; return; }
+    if (!await tryUnlock(pwv, false)) { msg.textContent = S.error || 'Could not open the file.'; msg.hidden = false; btn.disabled = false; btn.textContent = 'Unlock with recovery key'; return; }
+    S.viaRecovery = true; setTimeout(() => { toast('Opened with the recovery key. Choose a new password now.'); openChangePassword(); }, 400);
+  };
+  const btn = h('button', { class: 'btn primary big', onclick: go }, 'Unlock with recovery key');
+  k.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  mount(shell(card(h('div', { class: 'step' }, 'RECOVERY'), h('h1', null, 'Forgot your password?'),
+    h('p', null, 'Enter the recovery key you set for ', h('b', null, spaceLabel()), '. It opens the file, then you choose a new password.'),
+    info.hint ? h('div', { class: 'note' }, h('b', null, 'Your hint: '), info.hint) : h('div', { class: 'small' }, 'You did not write a hint.'),
+    h('label', null, 'Recovery key'), k, msg, btn, h('button', { class: 'link', onclick: () => screenUnlock() }, 'Back'))));
+  setTimeout(() => k.focus(), 50);
 }
 
 // ---------- first-time set-up: bring in the Android backup ----------
@@ -234,12 +339,13 @@ const NAV_W = [
 const NAV_E = [
   { id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'budgets', label: 'Budgets' }, { id: 'settings', label: 'Settings' },
 ];
+const NAV_J = [{ id: 'dashboard', label: 'Home' }, { id: 'items', label: 'My items' }, { id: 'locations', label: 'Places' }, { id: 'settings', label: 'Settings' }];
 const NAV_WM = [{ id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Liabilities' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const NAV_EM = [{ id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const view = { cache: null };
 let em = 0; // Expense dashboard month offset (0 = this month, -1 = last month...)
 const monthNow = () => { if (!em) return Date.now(); const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + em, 15, 12).getTime(); };
-function currentBook() { const w = activeBooks(S.data); return w[Math.min(S.bookIdx, w.length - 1)] || null; }
+function currentBook() { if (!S.data) return null; const w = activeBooks(S.data); return w[Math.min(S.bookIdx, w.length - 1)] || null; }
 function computed() {
   const b = currentBook(); if (!b) return null;
   const mk = hidden() && b.bookType === 'WEALTH';
@@ -255,9 +361,10 @@ function route() {
   let body;
   if (book) setCurrency(book.currencyCode);
   setMask(false);
-  const isExp = !!book && book.bookType === 'EXPENSE';
-  const NAV = isExp ? NAV_E : NAV_W;
+  const isExp = !!book && book.bookType === 'EXPENSE', isJ = !!book && book.bookType === 'JEWELLERY';
+  const NAV = isJ ? NAV_J : isExp ? NAV_E : NAV_W;
   if (!book) body = page === 'settings' ? pageSettings() : emptyState();
+  else if (isJ) body = page === 'settings' ? pageSettingsJ(book) : J.page(book, page, arg);
   else if (isExp && page === 'transactions') body = pageEntries();
   else if (page === 'more') body = pageMore();
   else if (page === 'calendar') body = pageCalendar();
@@ -278,19 +385,19 @@ function route() {
   else if (page === 'trash') body = pageTrash();
   else if (page === 'settings') body = pageSettings();
   else body = pageDashboard();
-  const active = ['cat', 'invest'].includes(page) ? 'dashboard' : ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : page === 'cards' ? 'liabilities' : (NAV.find(n => n.id === page) ? page : 'dashboard');
-  const dueN = !book ? 0 : isExp ? dueRules(book).length : wDue(book, true).length;
-  const DG = !isExp && book ? dueGroups(book) : { byCat: {}, byNav: {} };
+  const active = isJ ? (page === 'piece' ? 'items' : page === 'trash' ? 'locations' : NAV_J.some(n => n.id === page) ? page : 'dashboard') : ['cat', 'invest'].includes(page) ? 'dashboard' : ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : page === 'cards' ? 'liabilities' : (NAV.find(n => n.id === page) ? page : 'dashboard');
+  const dueN = !book || isJ ? 0 : isExp ? dueRules(book).length : wDue(book, true).length;
+  const DG = !isExp && !isJ && book ? dueGroups(book) : { byCat: {}, byNav: {} };
   const mkNav = (list, act) => h('nav', { class: 'nav', 'aria-label': 'Main' }, list.map(n => h('a', { href: '#/' + n.id, class: n.id === act ? 'on' : '', 'aria-current': n.id === act ? 'page' : null }, h('span', { class: 'dot' }), n.label, n.id === 'recurring' && dueN ? h('span', { class: 'reddot', 'aria-label': dueN + ' due' }) : null, !isExp && n.id !== 'dashboard' && n.id !== 'recurring' && (n.id === 'more' ? DG.byNav.rent : DG.byNav[n.id]) ? h('span', { class: 'ordot', 'aria-label': 'something is due' }) : null)));
-  const mList = isExp ? NAV_EM : NAV_WM, mActive = mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest'].includes(page) ? 'dashboard' : 'more');
+  const mList = isJ ? NAV_J : isExp ? NAV_EM : NAV_WM, mActive = isJ ? active : mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest'].includes(page) ? 'dashboard' : 'more');
   const nav = mkNav(mList, mActive), sideNav = mkNav(NAV, active);
   const brandRow = () => h('div', { class: 'brand sm' }, h('img', { class: 'logo', src: 'icons/logo.png', alt: '', width: 40, height: 40 }), h('div', { class: 'brandname' }, 'Arthik'));
-  const side = h('aside', { class: 'side' }, brandRow(), h('div', { class: 'bookbox' }, bookPicker()), sideNav);
-  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), (!isExp && canEdit() && ['dashboard', 'cat', 'invest', 'liabilities', 'goals', 'rent'].includes(page) ? h('button', { class: 'fab', 'aria-label': 'Add something', onclick: () => wealthFab(page, arg) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
+  const side = h('aside', { class: 'side' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker()), sideNav);
+  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), (!isExp && !isJ && canEdit() && ['dashboard', 'cat', 'invest', 'liabilities', 'goals', 'rent'].includes(page) ? h('button', { class: 'fab', 'aria-label': 'Add something', onclick: () => wealthFab(page, arg) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
   decorate(page);
   window.scrollTo(0, 0);
-  if (isExp && canEdit() && !dueSeen.has(book.name)) { dueSeen.add(book.name); if (dueRules(book).length) setTimeout(showDue, 300); }
-  if (book && !isExp && canEdit() && !dueSeen.has(book.name)) { dueSeen.add(book.name); if (wDue(book).length) setTimeout(showWealthDue, 300); }
+  if (isExp && canEdit() && !dueSeen.has(S.sid + '|' + book.name)) { dueSeen.add(S.sid + '|' + book.name); if (dueRules(book).length) setTimeout(showDue, 300); }
+  if (book && !isExp && !isJ && canEdit() && !dueSeen.has(S.sid + '|' + book.name)) { dueSeen.add(S.sid + '|' + book.name); if (wDue(book).length) setTimeout(showWealthDue, 300); }
 }
 addEventListener('hashchange', () => { if (S.data) route(); });
 // Laptop shortcuts: "/" search entries, "h" hide or show values, "g" then nothing else is needed.
@@ -308,14 +415,24 @@ function emptyState() {
   return h('div', null, h('h1', null, 'No books found'), h('p', null, 'There are no active books.'), (S.data.books || []).some(b => b.isArchived) ? h('p', null, h('a', { class: 'btn primary', href: '#/settings' }, 'Restore a deleted book')) : null);
 }
 
+function spacePicker() {
+  const sp = spaces(); if (!sp.length) return null;                           // only "My data": nothing to switch
+  const opts = [...(dbx.isSignedIn() || S.sid === 'me' ? [['me', 'My data']] : []), ...sp.map(x => [x.id, x.label])];
+  const others = S.space === 'shared' ? (S.data.people || []).map(p => p.name).filter(n => n.toLowerCase() !== (sharedCfg().name || '').toLowerCase()) : [];
+  return h('div', { class: 'spacebox' }, h('div', { class: 'spacelbl' }, 'Space'),
+    h('select', { class: 'bookpick spacepick', 'aria-label': 'Space', onchange: e => { const v = e.target.value; e.target.value = S.sid; if (v === '__all') return screenSpaces(); openSpace(v); } },
+      opts.map(([v, l]) => h('option', { value: v, selected: v === S.sid }, l)), h('option', { value: '__all' }, 'All spaces…')),
+    S.space === 'shared' ? h('div', { class: 'bookkind' }, others.length ? 'Shared with ' + others.join(', ') : 'Shared space') : null);
+}
 function bookPicker() {
   const books = activeBooks(S.data);
   if (!books.length) return null;
   const cur = currentBook();
-  const kind = h('div', { class: 'bookkind' }, cur.bookType === 'EXPENSE' ? 'Expense book' : 'Wealth book');
-  if (books.length < 2) return h('div', null, h('div', { class: 'bookname' }, cur.name), kind);
-  return h('div', null, h('select', { class: 'bookpick', 'aria-label': 'Book', onchange: e => { S.bookIdx = +e.target.value; em = 0; location.hash = '#/dashboard'; route(); } },
-    books.map((b, i) => h('option', { value: i, selected: i === S.bookIdx }, b.name))), kind);
+  const kind = h('div', { class: 'bookkind' }, cur.bookType === 'EXPENSE' ? 'Expense book' : cur.bookType === 'JEWELLERY' ? 'Jewellery book' : 'Wealth book');
+  const canAdd = canEdit() && !isJewOnly();
+  if (books.length < 2 && !canAdd) return h('div', null, h('div', { class: 'bookname' }, cur.name), kind);
+  return h('div', null, h('select', { class: 'bookpick', 'aria-label': 'Book', onchange: e => { if (e.target.value === 'new') { e.target.value = String(S.bookIdx); return openNewBook(); } S.bookIdx = +e.target.value; em = 0; location.hash = '#/dashboard'; route(); } },
+    books.map((b, i) => h('option', { value: i, selected: i === S.bookIdx }, b.name)), canAdd ? h('option', { value: 'new' }, '+ New book…') : null), kind);
 }
 function bookHeader(title, sub) {
   return h('header', { class: 'top' },
@@ -430,15 +547,16 @@ function pageDashboard() {
     h('div', { class: 'tname' }, label, dueN ? h('span', { class: 'ttag warn' }, dueN + ' due') : null), h('div', { class: 'tval' }, value),
     split ? h('div', { class: 't3-split' }, h('span', null, 'Included ', h('b', null, split[0])), h('span', null, 'Not included ', h('b', null, split[1]))) : null,
     cover ? h('div', { class: 't3-split' }, h('span', null, 'Life cover ', h('b', null, cover[0])), h('span', null, 'Health cover ', h('b', null, cover[1]))) : null,
+    cover && (cover[2] || cover[3]) ? h('div', { class: 't3-split' }, cover[2] ? h('span', null, 'Critical illness ', h('b', null, cover[2])) : null, cover[3] ? h('span', null, 'Accident ', h('b', null, cover[3])) : null) : null,
     h('div', { class: 't3-bar' }, h('span', { style: { width: Math.min(100, Math.max(0, share)) + '%', background: color } })),
     h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, share.toFixed(0) + '% of total'), gain !== null ? h('span', { class: 'badge ' + (gain >= 0 ? 'up' : 'down') }, pct(gain)) : (hasEx ? h('span', { class: 'excl' }, 'Some excluded') : null)));
   const DUE = dueGroups(book);
   const tiles = mergedCats(c).filter(x => x.items.length).map(x => {
     const gain = x.cost > 0 && ['invest'].includes(x.key) ? (x.total - x.cost) / x.cost * 100 : null;
     const exc = x.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
-    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)], DUE.byCat[x.key], x.key === 'insurance' && (c.insurance.life || c.insurance.health) ? [mask(money(c.insurance.life)), mask(money(c.insurance.health))] : null);
+    return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)], DUE.byCat[x.key], x.key === 'insurance' && (c.insurance.life || c.insurance.health) ? [mask(money(c.insurance.life)), mask(money(c.insurance.health)), c.insurance.ci ? mask(money(c.insurance.ci)) : '', c.insurance.ad ? mask(money(c.insurance.ad)) : ''] : null);
   });
-  return h('div', null, bookHeader('Home', book.name), backupBanner(), installHint(), wDueBanner(book),
+  return h('div', null, bookHeader('Home', book.name), recoveryNudge(), backupBanner(), installHint(), wDueBanner(book),
     h('div', { class: 'toprow' },
     h('section', { class: 'card hero' },
       h('div', { class: 'irow' }, h('div', { class: 'lbl' }, 'Net Worth'),
@@ -446,6 +564,7 @@ function pageDashboard() {
       h('div', { class: 'big' }, mask(money(c.netWorth))),
       h('div', { class: 'hsub' }, h('span', null, 'Assets ', h('b', null, mask(money(c.assets)))), h('span', null, 'Liabilities ', h('b', null, mask(money(c.liabTotal))))),
       c.insurance && c.insurance.life > 0 ? h('div', { class: 'tnote' }, 'Life cover ', h('b', null, mask(money(c.insurance.life))), ' · protection only, not counted in Net Worth') : null,
+      c.insurance && (c.insurance.ci > 0 || c.insurance.ad > 0) ? h('div', { class: 'tnote' }, c.insurance.ci > 0 ? ['Critical illness ', h('b', null, mask(money(c.insurance.ci))), ' '] : null, c.insurance.ad > 0 ? ['Accidental death ', h('b', null, mask(money(c.insurance.ad)))] : null) : null,
       change !== null && !hidden() ? h('div', { class: 'tnote ' + (change >= 0 ? 'up' : 'down') }, pct(change) + ' vs about a month ago') : null,
       hidden() ? null : trend(book, c.netWorth)),
     h('section', { class: 'card alloc' }, d.svg, h('ul', { class: 'legend' }, d.parts.sort((a, b) => b.total - a.total).map(p => h('li', null, h('span', { class: 'sw', style: { background: p.color } }), `${p.label} ${(p.total / d.tot * 100).toFixed(1)}%`))))),
@@ -549,7 +668,7 @@ function pageCategory(key) {
     (() => { const exc = cat.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
       return h('section', null, h('div', { class: 'lbl' }, 'Total'), h('div', { class: 'big2' }, money(cat.total + exc)),
         h('div', { class: 'hsub' }, h('span', null, 'Included in Net Worth ', h('b', null, money(cat.total))), h('span', null, 'Not included ', h('b', null, money(exc))))); })(),
-    cat.key === 'insurance' ? h('div', { class: 'card' }, h('div', { class: 'hsub' }, h('span', null, 'Life cover ', h('b', null, money(c.insurance.life))), h('span', null, 'Health cover ', h('b', null, money(c.insurance.health))), h('span', null, 'Premiums per year ', h('b', null, money(c.insurance.premiumYear)))),
+    cat.key === 'insurance' ? h('div', { class: 'card' }, h('div', { class: 'hsub' }, h('span', null, 'Life cover ', h('b', null, money(c.insurance.life))), h('span', null, 'Health cover ', h('b', null, money(c.insurance.health))), c.insurance.ci > 0 ? h('span', null, 'Critical illness ', h('b', null, money(c.insurance.ci))) : null, c.insurance.ad > 0 ? h('span', null, 'Accidental death ', h('b', null, money(c.insurance.ad))) : null, h('span', null, 'Premiums per year ', h('b', null, money(c.insurance.premiumYear)))),
       h('p', { class: 'small' }, 'Cover is protection, not money you hold, so it is not part of Net Worth. Only the surrender or fund value counts. Your policies are also listed in Bima Central (the insurance repository). ', h('a', { href: 'https://app.bimacentral.in/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Bima Central'), ' to check them, then add or update them here.')) : null,
     canEdit() && WSPEC[cat.key] ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: () => openWealth(cat.key, null) }, '+ Add ' + WSPEC[cat.key].noun) : null,
     canEdit() && cat.key === 'cash' ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: openCash }, 'Update cash in hand') : null,
@@ -984,7 +1103,7 @@ async function mutate(fn) {
   try {
     for (let i = 0; i < 4; i++) {
       fn(S.data); stampAdded(S.data);
-      const text = await encrypt(JSON.stringify(S.data), S.pw);
+      const text = carryRecovery(await encrypt(JSON.stringify(S.data), S.pw), S.enc);
       try {
         const r = await cl().upload(text, S.rev);
         S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null; return;
@@ -1386,8 +1505,10 @@ Object.assign(WSPEC, {
       const old = src ? src.price : null; if (rec.price != null && rec.price !== old) rec.priceDate = Date.now(); if (rec.price == null) rec.priceDate = null; rec.isin = (rec.isin || '').trim().toUpperCase(); if (rec.kind !== 'MF') { rec.plan = ''; rec.option = ''; rec.amfi = ''; rec.folio = ''; } },
     make: () => ({ uid: newUid(), broker: '', accountId: '', sip: null, entries: [], kind: 'STOCK', plan: '', option: '', amfi: '', folio: '', name: '', isin: '', units: '', avgPrice: '', price: null, priceDate: null, tag: '', isArchived: false }) },
   insurance: { arr: 'insurancePolicies', nameKey: 'policyName', noun: 'insurance policy', fields: [
-      F.text('policyName', 'Policy name', { req: 1, ph: 'e.g. HDFC Term Plan' }), F.pick('insurerName', 'Insurance company', 'insurer', { req: 1 }), F.text('policyNumber', 'Policy no. (optional)'),
+      F.text('policyName', 'Policy name', { req: 1, ph: 'e.g. HDFC Term Plan' }), F.pick('insurerName', 'Insurance company', 'insurer', { req: 1 }), F.text('policyNumber', 'Policy number', { req: 1, ph: 'As printed on the policy' }), F.text('insuredPerson', 'Insured person (who is covered, optional)', { ph: 'e.g. Self, Wife, Son' }),
       F.chips('policyType', 'Type', [['TERM', 'Term'], ['HEALTH', 'Health'], ['ENDOWMENT', 'Endowment'], ['MONEY_BACK', 'Money back'], ['ULIP', 'ULIP'], ['PENSION', 'Pension / annuity'], ['OTHER', 'Other']]),
+      F.chips('healthPlan', 'Health plan', [['INDIVIDUAL', 'Individual'], ['FLOATER', 'Family floater']], { show: s => s.policyType === 'HEALTH' }),
+      F.chips('policyStatus', 'Policy status', [['ACTIVE', 'Active'], ['PAID_UP', 'Paid-up (no more premiums)'], ['LAPSED', 'Lapsed (stopped)']]),
       F.chips('payBasis', 'How does it pay?', [['NONE', 'No return (protection only)'], ['GUARANTEED', 'Guaranteed amounts'], ['BONUS', 'Bonus-linked'], ['MARKET', 'Market-linked'], ['OTHER', 'Own formula']]),
       F.num('sumAssured', st => st.policyType === 'HEALTH' ? 'Sum insured' : 'Sum assured', { req: 1, rs: 1, zero: 1 }),
       F.num('deathBenefit', 'Death benefit, if different from sum assured (optional)', { nullable: 1, rs: 1, show: s => s.policyType !== 'HEALTH' }),
@@ -1398,15 +1519,20 @@ Object.assign(WSPEC, {
       F.text('formulaNote', 'How it pays out (your own note)', { ph: 'e.g. 10x annual premium at age 60', show: s => s.payBasis === 'OTHER' }),
       F.chips('hasCashValue', 'Has a cash / surrender value?', [['true', 'Yes'], ['false', 'No']], { show: s => s.payBasis !== 'MARKET' }),
       F.num('currentSurrenderValue', st => st.payBasis === 'MARKET' ? 'Fund value now' : 'Surrender value now', { rs: 1, zero: 1, show: s => s.payBasis === 'MARKET' || s.hasCashValue === 'true' }),
-      F.text('nominee', 'Nominee (optional)') ],
-    pre: st => { st.hasCashValue = String(!!st.hasCashValue); if (!st.payBasis) st.payBasis = INS_BASIS[st.policyType] || 'NONE'; if (st.deathBenefit == null) st.deathBenefit = ''; if (st.bonusSoFar == null) st.bonusSoFar = ''; if (st.maturityAmount == null) st.maturityAmount = ''; },
+      F.text('nominee', 'Nominee (optional)'), F.text('waitingNote', 'Waiting period / exclusions (your note, optional)', { ph: 'e.g. 4 years for pre-existing illness', show: s => s.policyType === 'HEALTH' }) ],
+    pre: st => { if (!st.policyStatus) st.policyStatus = 'ACTIVE'; if (!st.healthPlan) st.healthPlan = 'INDIVIDUAL'; if (!Array.isArray(st.extraCovers)) st.extraCovers = []; if (st.waitingNote == null) st.waitingNote = ''; if (st.insuredPerson == null) st.insuredPerson = '';
+      st.hasCashValue = String(!!st.hasCashValue); if (!st.payBasis) st.payBasis = INS_BASIS[st.policyType] || 'NONE'; if (st.deathBenefit == null) st.deathBenefit = ''; if (st.bonusSoFar == null) st.bonusSoFar = ''; if (st.maturityAmount == null) st.maturityAmount = ''; },
     fix: st => { if (st._pt !== undefined && st._pt !== st.policyType && INS_BASIS[st.policyType]) st.payBasis = INS_BASIS[st.policyType]; st._pt = st.policyType; },
-    check: rec => rec.premiumEndDate && rec.maturityDate && rec.premiumEndDate > rec.maturityDate ? 'The last premium date cannot be after the maturity date.' : '',
-    post: (rec, st, src) => { rec.hasCashValue = rec.payBasis === 'MARKET' || rec.hasCashValue === 'true'; if (!rec.hasCashValue) rec.currentSurrenderValue = 0; if (rec.payBasis !== 'GUARANTEED') rec.payouts = [];
+    check: (rec, st, src) => { if (rec.premiumEndDate && rec.maturityDate && rec.premiumEndDate > rec.maturityDate) return 'The last premium date cannot be after the maturity date.';
+      const nk = v => String(v || '').replace(/\s+/g, '').toLowerCase(), b = currentBook();
+      if (b && (b.insurancePolicies || []).some(x => !x.isArchived && x !== src && nk(x.insurerName) === nk(rec.insurerName) && nk(x.policyNumber) === nk(rec.policyNumber))) return 'Another policy of ' + rec.insurerName + ' already has this policy number.';
+      return ''; },
+    extra: (st, paint, api) => coversPanel(st, api),
+    post: (rec, st, src) => { rec.extraCovers = (st.extraCovers || []).map(c => ({ kind: c.kind, amount: c.amount, note: c.note || '' })); rec.policyNumber = String(rec.policyNumber || '').trim(); if (!rec.healthPlan) rec.healthPlan = 'INDIVIDUAL'; if (rec.policyStatus !== 'ACTIVE' ) rec.nextDueDate = rec.policyStatus === 'LAPSED' || rec.policyStatus === 'PAID_UP' ? null : rec.nextDueDate; rec.hasCashValue = rec.payBasis === 'MARKET' || rec.hasCashValue === 'true'; if (!rec.hasCashValue) rec.currentSurrenderValue = 0; if (rec.payBasis !== 'GUARANTEED') rec.payouts = [];
       ['deathBenefit', 'bonusSoFar', 'maturityAmount'].forEach(k => { if (rec[k] === undefined) rec[k] = null; }); if (rec.formulaNote === undefined) rec.formulaNote = ''; rec.nominee = rec.nominee || '';
       if (rec.hasCashValue && (!src || +src.currentSurrenderValue !== +rec.currentSurrenderValue || !src.hasCashValue)) rec.valueUpdatedAt = Date.now(); },
     entries: { key: 'payouts', label: 'Payouts you will receive', tab: 'Payouts', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add payout', show: st => st.payBasis === 'GUARANTEED', extra: { received: false } },
-    make: () => ({ policyName: '', policyNumber: '', insurerName: '', policyType: 'TERM', payBasis: 'NONE', startDate: null, maturityDate: null, premiumEndDate: null, sumAssured: '', deathBenefit: null, premiumAmount: '', premiumFrequency: 'ANNUALLY', premiumPaymentTermYears: null, nextDueDate: null, bonusSoFar: null, maturityAmount: null, formulaNote: '', nominee: '', payouts: [], hasCashValue: false, currentSurrenderValue: 0, valueUpdatedAt: null, isArchived: false }) },
+    make: () => ({ policyName: '', policyNumber: '', insuredPerson: '', policyStatus: 'ACTIVE', healthPlan: 'INDIVIDUAL', waitingNote: '', extraCovers: [], insurerName: '', policyType: 'TERM', payBasis: 'NONE', startDate: null, maturityDate: null, premiumEndDate: null, sumAssured: '', deathBenefit: null, premiumAmount: '', premiumFrequency: 'ANNUALLY', premiumPaymentTermYears: null, nextDueDate: null, bonusSoFar: null, maturityAmount: null, formulaNote: '', nominee: '', payouts: [], hasCashValue: false, currentSurrenderValue: 0, valueUpdatedAt: null, isArchived: false }) },
   metal: { arr: 'metalHoldings', idOf: x => metalLabel(x), noun: 'gold / silver', fields: [
       F.chips('metalType', 'Metal', [['GOLD', 'Gold'], ['SILVER', 'Silver']]), F.chips('caratType', 'Purity', st => st.metalType === 'SILVER' ? ['999', '925'].map(v => [v, v]) : ['24K', '22K', '18K', '14K'].map(v => [v, v])),
       F.chips('form', 'Form', [['PHYSICAL', 'Physical'], ['DIGITAL', 'Digital']]), F.num('quantityGrams', 'Quantity (grams)', { req: 1, min: 0.001 }), F.num('currentPricePerGram', 'Price per gram now', { nullable: 1, rs: 1 }) ],
@@ -1415,6 +1541,18 @@ Object.assign(WSPEC, {
     make: () => ({ metalType: 'GOLD', caratType: '22K', form: 'PHYSICAL', quantityGrams: '', currentPricePerGram: null, lastUpdatedAt: null, isArchived: false }) },
 });
 
+// Extra covers on an insurance policy (riders / add-ons that have their own amount). Shown separately; never added to Life cover or Net Worth.
+function coversPanel(st, api) {
+  const list = st.extraCovers = st.extraCovers || [], cv = st._cv = st._cv || { kind: 'CI', amount: '', note: '' };
+  return h('div', { class: 'card inner covers' }, h('div', { class: 'flbl' }, 'Extra covers (riders or add-ons)'),
+    h('p', { class: 'small' }, 'Critical illness, accidental death or any add-on with its own amount. They are shown separately and are not added to Life cover.'),
+    h('div', { class: 'erows' }, list.map((c, i) => h('div', { class: 'erow' }, h('span', null, (COVER_KIND[c.kind] || 'Other') + ' · ' + money(c.amount) + (c.note ? ' · ' + c.note : '')),
+      h('button', { class: 'x', type: 'button', 'aria-label': 'Remove cover', onclick: () => { if (!confirm('Remove this extra cover?')) return; list.splice(i, 1); st._repaint && st._repaint(); } }, '×')))),
+    chipRow(Object.entries(COVER_KIND), () => cv.kind, v => { cv.kind = v; }),
+    h('div', { class: 'two' }, h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Cover amount', value: cv.amount, 'aria-label': 'Cover amount', autocomplete: 'off', oninput: e => { cv.amount = e.target.value.replace(/,/g, ''); } }),
+      h('input', { type: 'text', placeholder: 'Note (optional)', value: cv.note, 'aria-label': 'Cover note', maxlength: 60, autocomplete: 'off', oninput: e => { cv.note = e.target.value; } })),
+    h('button', { type: 'button', class: 'btn', onclick: () => { const a = Math.round(parseFloat(cv.amount) * 100) / 100; if (!(a > 0)) return api.fail('Enter the cover amount, above zero.'); list.push({ kind: cv.kind, amount: a, note: cv.note.trim() }); cv.amount = ''; cv.note = ''; api.fail(''); st._repaint && st._repaint(); } }, '+ Add cover'));
+}
 const ASSET_T = [['REAL_ESTATE', 'Real estate'], ['VEHICLE', 'Vehicle'], ['OTHER', 'Other']];
 const LIAB_T = [['HOME_LOAN', 'Home loan'], ['CAR_LOAN', 'Car loan'], ['PERSONAL_LOAN', 'Personal loan'], ['OTHER', 'Other']];
 const withCur = (list, k) => st => st[k] && !list.some(o => o[0] === st[k]) ? [...list, [st[k], assetLabel(st[k])]] : list;
@@ -1617,6 +1755,7 @@ function openWealth(key, it, preset) {
         w._done = true; const node = renderField(f); w.replaceChildren(...(node ? [node] : []));
       });
       if (spec.autoName) { updPrev(); if (!prev.parentNode) { let li = 0; spec.fields.forEach((f, ix) => { if (spec.autoName.includes(f.k)) li = ix; }); wraps[li].after(prev); } }
+      st._repaint = paint;
       if (spec.extra) { const xn = spec.extra(st, paint, api, isEdit, src); extraBox.replaceChildren(...(xn ? [xn] : [])); }
       if (ent) {
         const sorted = ents.map((e, i) => ({ e, i })).sort((a, b) => b.e[ent.dateKey] - a.e[ent.dateKey]);
@@ -1665,7 +1804,7 @@ function openWealth(key, it, preset) {
         if (f.t === 'tenure') { const y = +st._ty || 0, mo = +st._tm || 0, d = +st._td || 0; if (y * 12 + mo + d <= 0) return api.fail('Enter the tenure: years, months and/or days (any one is enough).'); if (y > 50) return api.fail('That tenure looks too long.'); rec.tenureMonths = y * 12 + mo; rec.tenureExtraDays = d; continue; }
         if (f.t === 'date') { if (!ds[f.k]) { if (f.opt) { rec[f.k] = null; continue; } return api.fail('Choose “' + fl(f) + '”.'); } rec[f.k] = tsOf(ds[f.k]); continue; }
         const raw = String(st[f.k] == null ? '' : st[f.k]).trim().replace(/,/g, '');
-        if (f.t === 'text' || f.t === 'pick') { if (f.req && !raw) return api.fail((f.t === 'pick' ? 'Choose ' : 'Enter ') + fl(f).toLowerCase() + '.'); rec[f.k] = raw; continue; }
+        if (f.t === 'text' || f.t === 'pick') { if (f.req && !raw) return api.fail((f.t === 'pick' ? 'Choose ' : 'Enter ') + fl(f).toLowerCase() + '.'); rec[f.k] = String(st[f.k] == null ? '' : st[f.k]).trim(); continue; }
         if (!raw) { if (f.req) return api.fail('Enter ' + fl(f).toLowerCase() + '.'); rec[f.k] = f.nullable ? null : (f.def != null ? f.def : 0); continue; }
         const v = parseFloat(raw); if (!isFinite(v)) return api.fail('“' + fl(f) + '” must be a number.');
         if (f.min != null && v < f.min) return api.fail('“' + fl(f) + '” must be at least ' + f.min + '.'); if (!f.zero && !f.min && v < 0) return api.fail('“' + fl(f) + '” cannot be negative.');
@@ -1867,7 +2006,7 @@ function pageExpenseDashboard() {
   const minOff = (od.getFullYear() - nd.getFullYear()) * 12 + od.getMonth() - nd.getMonth();
   const cur = em === 0, ml = monthLabel(em);
   const go = d => h('button', { class: 'mnav', 'aria-label': d < 0 ? 'Previous month' : 'Next month', disabled: d < 0 ? em <= minOff : em >= 0, onclick: () => { em = Math.max(minOff, Math.min(0, em + d)); route(); } }, d < 0 ? '‹' : '›');
-  return h('div', null, bookHeader('Home', book.name), backupBanner(), installHint(), dn && canEdit() ? h('a', { class: 'banner', href: '#/recurring' }, h('b', null, dn + ' repeating entr' + (dn > 1 ? 'ies are' : 'y is') + ' due.'), ' Tap to review and record.') : null,
+  return h('div', null, bookHeader('Home', book.name), recoveryNudge(), backupBanner(), installHint(), dn && canEdit() ? h('a', { class: 'banner', href: '#/recurring' }, h('b', null, dn + ' repeating entr' + (dn > 1 ? 'ies are' : 'y is') + ' due.'), ' Tap to review and record.') : null,
     h('div', { class: 'monthbar' }, go(-1), h('div', { class: 'mlabel' }, ml, cur ? '' : h('button', { class: 'link', onclick: () => { em = 0; route(); } }, 'Back to this month')), go(1)),
     h('div', { class: 'toprow' },
     h('section', { class: 'card hero' }, h('div', { class: 'lbl' }, cur ? 'This month spent' : ml + ' spent'), h('div', { class: 'big' }, money(c.month)),
@@ -2254,7 +2393,7 @@ function pageTrash() {
     bar, box);
 }
 // ---------- Backup (choose the books) and delete / restore a book ----------
-const bkey = b => b.name + '|' + b.bookType, btype = b => b.bookType === 'EXPENSE' ? 'Expense book' : 'Wealth book';
+const bkey = b => b.name + '|' + b.bookType, btype = b => b.bookType === 'EXPENSE' ? 'Expense book' : b.bookType === 'JEWELLERY' ? 'Jewellery book' : 'Wealth book';
 // ---------- pick-list manager: rename or merge banks, brokers, client IDs, insurers, platforms, pension managers and person names ----------
 const PL_KINDS = [['bank', 'Banks'], ['broker', 'Brokers'], ['clientid', 'Client IDs'], ['insurer', 'Insurers'], ['platform', 'MF platforms'], ['pfm', 'Pension managers'], ['person', 'People (owed / owing)']];
 const PL_USE = { bank: ['W', ['fixedDeposits', 'bankName'], ['recurringDeposits', 'bankName'], ['ppfAccounts', 'bankOrPostOfficeName'], ['apyAccounts', 'bankName'], ['bankBalances', 'bankName'], ['loans', 'lenderName']],
@@ -2378,11 +2517,50 @@ function openDeleteBook(b) {
       h('div', { class: 'flbl' }, 'Type the book name to confirm'), inp, h('div', { class: 'actions' }, btn));
   });
 }
+// ---------- new book (Wealth or Expense), like the Android app ----------
+const NEW_CUR = [['INR', '₹ INR'], ['USD', '$ USD'], ['EUR', '€ EUR'], ['GBP', '£ GBP'], ['AED', 'AED'], ['SGD', 'S$ SGD'], ['AUD', 'A$ AUD'], ['CAD', 'C$ CAD']];
+const NEW_CATS = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Bills & utilities', 'Rent', 'Shopping', 'Health', 'Entertainment', 'Education', 'Travel', 'Gifts', 'Salary', 'Interest', 'Other'];
+const CAT_COLORS = ['#3B82F6', '#F59E0B', '#14B8A6', '#EC4899', '#8B5CF6', '#10B981', '#F97316', '#0EA5E9', '#EF4444', '#6366F1', '#EAB308', '#22C55E', '#06B6D4', '#A855F7', '#64748B'];
+function makeBook(name, type, cur, starter) {
+  if (type === 'JEWELLERY') return makeJewelBook(name);
+  if (type === 'EXPENSE') {
+    const now = Date.now(), b = { name, bookType: 'EXPENSE', currencyCode: cur, isArchived: false, accounts: [{ localId: 1, name: 'Cash', type: 'CASH', isDefault: true, createdAt: now, isArchived: false }, { localId: 2, name: 'Bank', type: 'BANK', isDefault: false, createdAt: now, isArchived: false }],
+      categories: [], transactions: [], budgets: [], recurringRules: [], expenseReceivables: [] };
+    if (starter) b.categories = NEW_CATS.map((n, i) => ({ localId: i + 1, name: n, icon: 'category', colorHex: CAT_COLORS[i % CAT_COLORS.length], isArchived: false }));
+    return b;
+  }
+  return { name, bookType: 'WEALTH', currencyCode: cur, isArchived: false, cashInHand: 0, fixedDeposits: [], recurringDeposits: [], ppfAccounts: [], epfAccounts: [], npsAccounts: [], apyAccounts: [], mutualFunds: [], dematHoldings: [], brokerHoldings: [], insurancePolicies: [], metalHoldings: [], manualAssets: [], bankBalances: [], wealthReceivables: [], kamettiAccounts: [], liabilities: [], loans: [], rentReceivables: [], goals: [], netWorthSnapshots: [] };
+}
+function openNewBook() {
+  if (!canEdit()) return;
+  const st = { name: '', type: 'WEALTH', cur: 'INR', starter: true };
+  sheetForm('New book', api => {
+    const box = h('div', null), nm = h('input', { type: 'text', value: '', placeholder: 'e.g. Wife’s Wealth, Family Expenses', 'aria-label': 'Book name', autocomplete: 'off', oninput: e => { st.name = e.target.value; } });
+    const paint = () => box.replaceChildren(
+      h('div', { class: 'flbl' }, 'What kind of book?'), chipRow([['WEALTH', 'Wealth (assets, loans, net worth)'], ['EXPENSE', 'Expense (daily spending)'], ...(S.space === 'shared' ? [] : [['JEWELLERY', 'Jewellery (where each piece is kept)']])], () => st.type, v => { st.type = v; paint(); }),
+      st.type === 'JEWELLERY' ? null : h('div', { class: 'flbl' }, 'Currency'), st.type === 'JEWELLERY' ? null : chipRow(NEW_CUR, () => st.cur, v => { st.cur = v; paint(); }),
+      st.type === 'EXPENSE' ? toggleRow('Start with common categories (Groceries, Fuel, Rent…)', () => st.starter, v => { st.starter = v; }) : null,
+      st.type === 'EXPENSE' ? h('p', { class: 'small' }, 'An Expense book starts with a Cash and a Bank account. You can rename or add more later.') : st.type === 'JEWELLERY' ? h('p', { class: 'small' }, 'A Jewellery book tracks where each piece is, with photos and every move. It has no money values and is never part of Net Worth. It starts with the places Home, For repair, Sold, Locker and Gifted. You can share one book with one person later.') : h('p', { class: 'small' }, 'A Wealth book starts empty. Add items with the round + button.'));
+    paint();
+    const go = h('button', { type: 'button', class: 'btn primary big' }, 'Create book');
+    go.onclick = () => {
+      const name = st.name.trim(); if (!name) return api.fail('Enter a name for the book.');
+      if (name.length > 40) return api.fail('Keep the name under 40 characters.');
+      if ((S.data.books || []).some(b => b.name.trim().toLowerCase() === name.toLowerCase() && b.bookType === st.type)) return api.fail('A ' + (st.type === 'EXPENSE' ? 'Expense' : st.type === 'JEWELLERY' ? 'Jewellery' : 'Wealth') + ' book with this name already exists (it may be in Deleted books).');
+      api.run(go, 'Creating…', () => mutate(d => {
+        d.books = d.books || [];
+        if (d.books.some(b => b.name.trim().toLowerCase() === name.toLowerCase() && b.bookType === st.type)) throw new Error('A book with this name was just added on another device.');
+        d.books.push(makeBook(name, st.type, st.cur, st.starter));
+      })).then(ok => { if (!ok) return; const i = activeBooks(S.data).findIndex(b => b.name === name && b.bookType === st.type); if (i >= 0) S.bookIdx = i; view.cache = null; location.hash = '#/dashboard'; toast('Book created ✓'); route(); });
+    };
+    return h('div', null, h('div', { class: 'flbl' }, 'Book name'), nm, box, h('div', { class: 'actions' }, go));
+  });
+}
 function booksCard() {
   const act = activeBooks(S.data), gone = (S.data.books || []).filter(b => b.isArchived && !b.movedToShared), ed = canEdit();
   const forever = b => { if (!confirm('Delete “' + b.name + '” forever? All its data is lost and this cannot be undone.')) return; mutate(d => { d.books = (d.books || []).filter(y => !(bkey(y) === bkey(b) && y.isArchived)); }).then(() => { toast('Deleted forever'); route(); }).catch(e => toast(e.message + ' Nothing was changed.', true)); };
   const restore = b => mutate(d => { const x = (d.books || []).find(y => bkey(y) === bkey(b) && y.isArchived); if (x) { x.isArchived = false; delete x.deletedAt; } }).then(() => { toast('Book restored ✓'); route(); }).catch(e => toast(e.message + ' Nothing was changed.', true));
-  return h('section', { class: 'card' }, h('h2', null, 'Books'),
+  return h('section', { class: 'card' }, h('h2', null, 'Books'), ed ? h('button', { class: 'btn primary', type: 'button', style: { margin: '0 0 10px' }, onclick: openNewBook }, '+ New book') : null,
     h('div', { class: 'list' }, act.map(b => h('div', { class: 'brow2' }, h('span', null, h('b', null, b.name), ' · ', btype(b)), ed ? h('button', { class: 'btn danger', type: 'button', onclick: () => openDeleteBook(b) }, 'Delete') : null))),
     gone.length ? h('div', null, h('div', { class: 'flbl' }, 'Deleted books'), gone.map(b => h('div', { class: 'brow2' }, h('span', null, b.name, ' · ', btype(b), b.deletedAt ? ' · deleted ' + fmtDate(b.deletedAt) : ''),
       ed ? h('span', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => restore(b) }, 'Restore'), h('button', { class: 'btn danger', type: 'button', onclick: () => forever(b) }, 'Delete forever')) : null))) : null);
@@ -2390,15 +2568,19 @@ function booksCard() {
 // ---------- daily snapshots (kept in Dropbox, 30 days) and restore ----------
 const SNAP_DIR = '/snapshots';
 const dayKey = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const snapDir = () => S.space === 'me' ? SNAP_DIR : sharedCfg().path.replace(/\/[^/]*$/, '') + '/snapshots';
+const snapClient = () => S.space === 'me' ? dbx.personal : dbx.shared;
+const snapKey = () => 'arthik.snapDay' + (S.space === 'me' ? '' : '.' + S.sid);
 async function maybeSnapshot() {
-  if (S.space !== 'me' || !S.enc || S.offline) return;
-  let last = ''; try { last = localStorage.getItem('arthik.snapDay') || ''; } catch {}
+  if ((S.space !== 'me' && !isJewOnly()) || !S.enc || S.offline) return;
+  let last = ''; try { last = localStorage.getItem(snapKey()) || ''; } catch {}
   if (last === dayKey()) return;
+  const dir = snapDir(), cli = snapClient();
   try {
-    try { await dbx.personal.upload(S.enc, null, SNAP_DIR + '/arthik-' + dayKey() + '.json'); } catch (e) { if (e.message !== 'CONFLICT') throw e; }
-    try { localStorage.setItem('arthik.snapDay', dayKey()); } catch {}
-    const all = (await dbx.personal.list(SNAP_DIR)).filter(f => /^arthik-\d{4}-\d{2}-\d{2}\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
-    for (const f of all.slice(30)) await dbx.personal.remove(f.path);
+    try { await cli.upload(S.enc, null, dir + '/arthik-' + dayKey() + '.json'); } catch (e) { if (e.message !== 'CONFLICT') throw e; }
+    try { localStorage.setItem(snapKey(), dayKey()); } catch {}
+    const all = (await cli.list(dir)).filter(f => /^arthik-\d{4}-\d{2}-\d{2}\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
+    for (const f of all.slice(30)) await cli.remove(f.path);
   } catch {}   // a snapshot problem must never get in the way of using the app
 }
 function openSnapshots() {
@@ -2406,7 +2588,7 @@ function openSnapshots() {
     const box = h('div', null, h('p', { class: 'small' }, 'Loading…'));
     (async () => {
       try {
-        const all = (await dbx.personal.list(SNAP_DIR)).filter(f => /^arthik-.*\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
+        const all = (await snapClient().list(snapDir())).filter(f => /^arthik-.*\.json$/.test(f.name)).sort((x, y) => y.name.localeCompare(x.name));
         if (!all.length) { box.replaceChildren(h('p', { class: 'small' }, 'No snapshots yet. One is saved automatically the first time you open Arthik each day (the last 30 days are kept).')); return; }
         box.replaceChildren(h('p', { class: 'small' }, 'Pick a day to go back to. Your current data is saved as a snapshot first, so you can undo a restore.'),
           h('div', { class: 'list' }, all.map(f => { const label = f.name.replace(/^arthik-|\.json$/g, '').replace('before-restore-', 'before restore · ');
@@ -2421,12 +2603,12 @@ async function restoreSnapshot(f, btn, api) {
   if (!confirm('Restore the snapshot from ' + f.name.replace(/^arthik-|\.json$/g, '') + '? Everything entered since then will be replaced. Your current data is saved as a snapshot first.')) return;
   btn.disabled = true; btn.textContent = 'Restoring…';
   try {
-    const s = await dbx.personal.download(f.path); if (!s) throw new Error('That snapshot is not there any more.');
+    const s = await snapClient().download(f.path); if (!s) throw new Error('That snapshot is not there any more.');
     let r = await decrypt(s.text, S.pw);
     if (!r.ok) { const old = prompt('This snapshot was made with an older password. Enter that password:'); if (!old) throw new Error('Cancelled. Nothing was changed.'); r = await decrypt(s.text, old); if (!r.ok) throw new Error('That password is not correct. Nothing was changed.'); }
     const snap = JSON.parse(r.text); if (!snap.books) throw new Error('This snapshot could not be read. Nothing was changed.');
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-    await dbx.personal.upload(S.enc, null, SNAP_DIR + '/arthik-before-restore-' + stamp + '.json');
+    await snapClient().upload(S.enc, null, snapDir() + '/arthik-before-restore-' + stamp + '.json');
     await mutate(d => { Object.keys(d).forEach(k => delete d[k]); Object.assign(d, snap); });
     S.bookIdx = 0; view.cache = null; closeModal(); toast('Restored ✓'); route();
   } catch (e) { btn.disabled = false; btn.textContent = 'Restore'; api.fail(e.message); }
@@ -2458,32 +2640,29 @@ function openGuide(first) {
 
 // ---------- Settings › Household ----------
 function householdCard() {
-  const cfg = sharedCfg();
+  const cfg = sharedCfg(), list = spaces(), signed = dbx.shared.isSignedIn(), key = dbx.sharedKey();
   if (S.space === 'shared') {
     const ppl = S.data.people || [];
-    return h('section', { class: 'card' }, h('h2', null, 'Household · shared space'),
-      h('p', { class: 'small' }, 'You are in the shared space as ', h('b', null, cfg.name || '?'), '. Everyone here sees these books only.'),
+    return h('section', { class: 'card' }, h('h2', null, spaceLabel() + ' · shared space'),
+      h('p', { class: 'small' }, 'You are in this space as ', h('b', null, cfg.name || '?'), '. Everyone here sees these books only.'),
       h('div', { class: 'list' }, ppl.map(p => h('div', { class: 'brow2' }, h('span', null, h('b', null, p.name), p.owner ? ' · owner' : ''),
         canEdit() && p.name !== cfg.name ? h('button', { class: 'btn danger', type: 'button', onclick: () => { if (!confirm('Remove ' + p.name + ' from the list? Their entries stay. They can still open the file unless you also stop sharing the Dropbox folder.')) return; mutate(d => { d.people = (d.people || []).filter(x => x.name !== p.name); }).then(() => { toast('Removed'); route(); }).catch(e => toast(e.message)); } }, 'Remove') : null))),
       h('div', { class: 'small' }, ppl.length + ' of 5 people.'),
-      (STASH.me || dbx.isSignedIn()) ? h('button', { class: 'btn', onclick: openMine }, 'Back to my own data') : null);
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => screenSpaces() }, 'All spaces'),
+        h('button', { class: 'btn danger', onclick: () => { if (!confirm('Remove “' + spaceLabel() + '” from this device? The shared file in Dropbox is not touched. You can join it again later.')) return; const id = S.sid; dropSpace(id); S.data = null; S.pw = null; goHome(); } }, 'Remove from this device')));
   }
-  const key = dbx.sharedKey(), signed = dbx.shared.isSignedIn();
-  const box = h('section', { class: 'card' }, h('h2', null, 'Household sharing'));
-  if (cfg.path && signed) {
-    box.append(h('p', { class: 'small' }, 'Shared space: ', h('b', null, cfg.path), ' (you are “' + (cfg.name || '?') + '”)'),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openShared }, 'Open the shared space'),
-        h('button', { class: 'btn', onclick: () => { if (confirm('Stop opening the shared space on this device? The shared file itself is not touched.')) { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} route(); } } }, 'Disconnect')));
-    return box;
-  }
-  box.append(h('p', { class: 'small' }, 'Share chosen books with up to 5 people. They sign in with their own Dropbox, see only the shared books, and every entry shows who added it. Needs a free second Dropbox app (steps inside).'),
-    canEdit() ? h('button', { class: 'btn', onclick: () => openCreateShared() }, key && signed ? 'Create the shared space' : 'Set up sharing') : null,
-    h('button', { class: 'btn', onclick: () => screenJoin() }, 'Join someone else’s shared space'));
+  const box = h('section', { class: 'card' }, h('h2', null, 'Shared spaces'));
+  if (list.length) box.append(h('div', { class: 'list' }, list.map(sp => h('div', { class: 'brow2' }, h('span', null, h('b', null, sp.label), h('div', { class: 'small' }, sp.path + (sp.name ? ' · you are ' + sp.name : ''))),
+    h('span', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => openSpace(sp.id) }, 'Open'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { if (confirm('Remove “' + sp.label + '” from this device? The shared file in Dropbox is not touched.')) { dropSpace(sp.id); route(); } } }, 'Remove'))))));
+  box.append(h('p', { class: 'small' }, list.length ? 'Each shared space is its own encrypted file with its own password, shared with up to 5 people. They sign in with their own Dropbox and every entry shows who added it.' : 'Share chosen books with up to 5 people. Each shared space is its own encrypted file with its own password. They sign in with their own Dropbox, see only the shared books, and every entry shows who added it. Needs a free second Dropbox app (steps inside).'),
+    h('div', { class: 'row' }, canEdit() ? h('button', { class: 'btn', onclick: () => openCreateShared() }, key && signed ? 'Create a shared space' : 'Set up sharing') : null,
+      h('button', { class: 'btn', onclick: () => screenJoin() }, 'Join someone else’s shared space')));
   return box;
 }
-function openCreateShared() {
+function openCreateShared(only) {
   const key = dbx.sharedKey(), signed = dbx.shared.isSignedIn();
-  sheetForm('Household sharing', api => {
+  sheetForm(only ? 'Share this book' : 'Household sharing', api => {
     if (!key || !signed) {
       const k = h('input', { type: 'text', value: key, placeholder: 'App key of the shared Dropbox app', autocomplete: 'off', 'aria-label': 'Shared app key' });
       const go = h('button', { type: 'button', class: 'btn primary big' }, 'Sign in with Dropbox (shared app)');
@@ -2495,41 +2674,63 @@ function openCreateShared() {
           h('li', null, 'Copy the App key from the Settings tab and paste it below. (The key is not secret.)')),
         k, go);
     }
-    const st = { path: '/Arthik Shared/arthik-shared.json', name: '', p1: '', p2: '', pick: new Set() };
+    const st = { label: only ? only.name : 'Household', path: '', pathEdited: false, name: '', p1: '', p2: '', rk: '', hint: '', pick: new Set() };
+    const autoPath = () => '/Arthik ' + (only ? 'Jewellery - ' : '') + (st.label.trim().replace(/[\\/:*?"<>|]/g, '') || 'Shared') + '/arthik-shared.json';
+    st.path = autoPath();
     const books = activeBooks(S.data);
     const inp = (ph, key, type = 'text', al) => h('input', { type, placeholder: ph, 'aria-label': al || ph, autocomplete: type === 'password' ? 'new-password' : 'off', oninput: e => { st[key] = e.target.value; } });
     const go = h('button', { type: 'button', class: 'btn primary big' }, 'Create the shared space');
-    const rows = h('div', { class: 'stack' }, books.map(b => toggleRow(b.name + ' · ' + (b.bookType === 'EXPENSE' ? 'Expense' : 'Wealth'), () => st.pick.has(bkey(b)), v => { v ? st.pick.add(bkey(b)) : st.pick.delete(bkey(b)); })));
+    const pathIn = inp('Path', 'path'); pathIn.value = st.path; pathIn.addEventListener('input', () => { st.pathEdited = true; });
+    const rows = h('div', { class: 'stack' }, books.map(b => toggleRow(b.name + ' · ' + btype(b).replace(' book', ''), () => st.pick.has(bkey(b)), v => { v ? st.pick.add(bkey(b)) : st.pick.delete(bkey(b)); })));
     go.onclick = () => {
-      if (!st.name.trim()) return api.fail('Enter your name.'); if (!st.path.startsWith('/')) return api.fail('The path must start with /');
+      if (!st.label.trim()) return api.fail('Give this space a name.'); if (!st.name.trim()) return api.fail('Enter your name.'); if (!st.path.startsWith('/')) return api.fail('The path must start with /');
+      if (st.rk.trim() && (st.rk.trim().length < 8 || st.rk.trim() === st.p1)) return api.fail('The recovery key needs at least 8 characters and must differ from the password. Or leave it empty and set it later.');
       if (st.p1.length < 8) return api.fail('Choose a shared password of at least 8 characters.'); if (st.p1 !== st.p2) return api.fail('The two passwords do not match.');
-      const chosen = books.filter(b => st.pick.has(bkey(b))); if (!chosen.length) return api.fail('Tick at least one book to share.');
+      const chosen = only ? [only] : books.filter(b => st.pick.has(bkey(b))); if (!chosen.length) return api.fail('Tick at least one book to share.');
+      if (chosen.some(b => b.bookType === 'JEWELLERY') && (chosen.length > 1)) return api.fail('A Jewellery book is shared on its own, in its own space, so that nobody sees another book. Tick only that one book.');
       api.run(go, 'Creating…', async () => {
-        const me = st.name.trim(); const copy = chosen.map(b => { const c = JSON.parse(JSON.stringify(b)); for (const [k, v] of Object.entries(c)) if (Array.isArray(v) && !NO_STAMP.has(k)) v.forEach(x => { if (x && typeof x === 'object' && !x.addedBy) x.addedBy = me; }); return c; });
+        const me = st.name.trim(); const copy = chosen.map(b => { const c = JSON.parse(JSON.stringify(b)); for (const [k, v] of Object.entries(c)) if (Array.isArray(v) && !NO_STAMP.has(k)) v.forEach(x => { if (x && typeof x === 'object') { if (!x.addedBy) x.addedBy = me; if (x.by === 'Me') x.by = me; } }); return c; });
         const file = { format: 'arthik-shared', schemaVersion: S.data.schemaVersion || 3, platform: 'web', exportedAt: Date.now(), rateHistory: S.data.rateHistory || [], priceSettings: undefined, people: [{ name: me, owner: true, joinedAt: Date.now() }], books: copy };
         const existing = await dbx.shared.download(st.path); if (existing) throw new Error('A file already exists at that path. Choose another path or delete it in Dropbox first.');
-        await dbx.shared.upload(await encrypt(JSON.stringify(file), st.p1), null, st.path);
-        try { localStorage.setItem('arthik.shared', JSON.stringify({ path: st.path, name: me })); } catch {}
+        let out = await encrypt(JSON.stringify(file), st.p1); if (st.rk.trim()) out = await addRecovery(out, st.p1, st.rk, st.hint);
+        await dbx.shared.upload(out, null, st.path);
+        const jb = chosen.find(b => b.bookType === 'JEWELLERY');
+        if (jb) await J.copyPhotos(jb, '/jewellery-photos/' + jb.bid, st.path.replace(/\/[^/]*$/, '') + '/photos', (n, t) => { go.textContent = 'Copying photos ' + n + '/' + t + '…'; }, dbx.personal, dbx.shared);
+        addSpace({ path: st.path, name: me, label: st.label, kind: jb ? 'jew' : undefined });
         await mutate(d => { (d.books || []).forEach(b => { if (chosen.some(c => bkey(c) === bkey(b))) { b.isArchived = true; b.movedToShared = true; b.sharedPath = st.path; } }); });
-        setTimeout(showShareSteps, 300);
+        setTimeout(() => showShareSteps(st.path.replace(/\/[^/]*$/, '') || '/'), 900);
       });
     };
-    return h('div', null, h('p', { class: 'small' }, 'The books you tick are copied into a new encrypted file with its own password, and hidden from your own data so they exist in one place only.'),
-      h('label', null, 'Your name'), inp('Your name (shown as “Added by”)', 'name'), h('label', null, 'Shared file (stays in Dropbox, in the folder you share)'), (() => { const i = inp('Path', 'path'); i.value = st.path; return i; })(),
-      h('label', null, 'Shared password (give it to the others separately)'), inp('Shared password', 'p1', 'password'), inp('Type it again', 'p2', 'password', 'Shared password again'),
-      h('div', { class: 'flbl' }, 'Books to share'), rows, go);
+    return h('div', null, h('p', { class: 'small' }, only ? 'This book (with its photos) is copied into its own encrypted file and folder, with its own password, and hidden from your own data so it exists in one place only. Share just that folder in Dropbox.' : 'The books you tick are copied into a new encrypted file with its own password, and hidden from your own data so they exist in one place only.'),
+      h('label', null, 'Name of this space'), (() => { const i = inp('e.g. Household, Wife wealth', 'label'); i.value = st.label; i.addEventListener('input', () => { if (!st.pathEdited) { st.path = autoPath(); pathIn.value = st.path; } }); return i; })(),
+      h('label', null, 'Your name'), inp('Your name (shown as “Added by”)', 'name'), h('label', null, 'Shared file (stays in Dropbox, in the folder you share; one folder per space)'), pathIn,
+      h('label', null, 'Password for this space (give it to the others separately)'), inp('Space password', 'p1', 'password'), inp('Type it again', 'p2', 'password', 'Space password again'),
+      h('label', null, 'Recovery key (optional, you can also set it later)'), inp('A key only you and the others know, at least 8 characters', 'rk', 'text', 'Recovery key'), inp('Hint (a clue, not the key)', 'hint', 'text', 'Hint'),
+      only ? h('div', { class: 'note' }, 'Sharing: ', h('b', null, only.name), ' (Jewellery book)') : h('div', null, h('div', { class: 'flbl' }, 'Books to share'), rows), go);
   });
 }
 function REDIRECT_URI_TEXT() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
-function showShareSteps() {
+function showShareSteps(folder) {
   sheetForm('Almost done — invite people', api => h('div', null, h('ol', { class: 'small' },
-    h('li', null, 'Open dropbox.com › Files › the folder ', h('b', null, 'Arthik Shared'), ' › Share › add each person’s email with “Can edit”.'),
-    h('li', null, 'Each person opens Arthik (this same web address) › “Join a shared space”, pastes the app key, signs in with their own Dropbox, and enters their name.'),
+    h('li', null, 'Open dropbox.com › Files › the folder ', h('b', null, (folder || '/Arthik Shared').replace(/^\//, '')), ' › Share › add each person’s email with “Can edit”.'),
+    h('li', null, 'Each person opens Arthik (this same web address) › “Join a shared space”, pastes the app key, signs in with their own Dropbox, then enters the folder path, a name for the space, and their own name.'),
     h('li', null, 'Tell them the shared password (not by the same message as the key).'),
     h('li', null, 'Up to 5 people can join. Every entry shows who added it.')),
     h('button', { type: 'button', class: 'btn primary big', onclick: () => { api.close(); route(); } }, 'Done')));
 }
 
+// Changes only the small recovery extras of the file; the encrypted data itself is not touched.
+async function envEdit(fn) {
+  if (saving) throw new Error('Another save is still running. Try again in a moment.');
+  saving = true;
+  try {
+    const f = await cl().download(); if (!f) throw new Error('The file was removed from Dropbox.');
+    const d = await decrypt(f.text, S.pw); if (!d.ok) throw new Error('The password was changed on another device. Lock and unlock with the new password.');
+    const text = await fn(f.text);
+    let r; try { r = await cl().upload(text, f.rev); } catch (e) { throw new Error(e.message === 'CONFLICT' ? 'The file changed on another device while saving. Try again.' : e.message); }
+    S.data = JSON.parse(d.text); S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null;
+  } finally { saving = false; }
+}
 // ---------- Change the data password (re-saves the one Dropbox file; every device then needs the new password) ----------
 async function changePassword(oldPw, newPw) {
   if (saving) throw new Error('Another save is still running. Try again in a moment.');
@@ -2537,9 +2738,11 @@ async function changePassword(oldPw, newPw) {
   try {
     const f = await cl().download(); if (!f) throw new Error('The file was removed from Dropbox. Nothing was changed.');
     const d = await decrypt(f.text, oldPw); if (!d.ok) throw new Error('The password was already changed on another device. Lock and unlock with the new password. Nothing was changed.');
-    const text = await encrypt(d.text, newPw);
+    let text = await encrypt(d.text, newPw);
+    const ri = recoveryInfo(f.text); if (ri.has) { const rk = await currentRecoveryKey(f.text, oldPw); if (rk) text = await addRecovery(text, newPw, rk, ri.hint); }
     let r; try { r = await cl().upload(text, f.rev); } catch (e) { throw new Error(e.message === 'CONFLICT' ? 'The file changed on another device while saving. Try again. Nothing was changed.' : e.message); }
-    S.data = JSON.parse(d.text); S.pw = newPw; S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null;
+    S.data = JSON.parse(d.text); S.pw = newPw; S.enc = text; S.rev = r.rev; S.modified = r.modified; cacheSave(); view.cache = null; S.viaRecovery = false;
+    if (remembered(S.sid)) setRemembered(S.sid, newPw);
   } finally { saving = false; }
 }
 function openChangePassword() {
@@ -2551,18 +2754,58 @@ function openChangePassword() {
     const ok = () => { go.disabled = !(st.backed || st.skip); };
     bk.onclick = async () => { bk.disabled = true; try { download('arthik-backup-' + new Date().toISOString().slice(0, 10) + '-before-password-change.json', S.enc || await encrypt(JSON.stringify(S.data), S.pw)); st.backed = true; bk.textContent = 'Backup downloaded ✓'; ok(); } catch (e) { api.fail(e.message); } bk.disabled = false; };
     go.onclick = () => {
-      if (cur.value !== S.pw) return api.fail('The current password is not correct.');
+      if (!S.viaRecovery && cur.value !== S.pw) return api.fail('The current password is not correct.');
       if (n1.value.length < 8) return api.fail('Choose a new password of at least 8 characters.');
       if (n1.value !== n2.value) return api.fail('The two new passwords do not match.');
-      if (n1.value === cur.value) return api.fail('The new password is the same as the old one.');
-      api.run(go, 'Changing…', () => changePassword(cur.value, n1.value)).then(ok => ok && toast('Password changed ✓ Use the new one on every device.'));
+      if (n1.value === (S.viaRecovery ? S.pw : cur.value)) return api.fail('The new password is the same as the old one.');
+      api.run(go, 'Changing…', () => changePassword(S.viaRecovery ? S.pw : cur.value, n1.value)).then(ok => ok && toast('Password changed ✓ Use the new one on every device.'));
     };
     return h('div', null, h('p', { class: 'small' }, 'This changes the password for your whole data file in Dropbox. Every device, including this one, will ask for the NEW password the next time it unlocks. Your Dropbox sign-in is not affected.'),
       h('p', { class: 'warnbox' }, 'If you forget the new password, nobody can recover your data (not even me). Old backup files still open only with the password they were made with.'),
       h('div', { class: 'flbl' }, 'Step 1: a backup first'), bk,
       toggleRow('I already have a recent backup, skip', () => st.skip, v => { st.skip = v; ok(); }),
-      h('div', { class: 'flbl' }, 'Step 2: the passwords'), cur, n1, n2, h('div', { class: 'actions' }, go));
+      h('div', { class: 'flbl' }, 'Step 2: the passwords'), S.viaRecovery ? h('p', { class: 'small' }, 'You opened this with the recovery key, so the old password is not needed.') : cur, n1, n2, h('div', { class: 'actions' }, go));
   });
+}
+// ---------- Settings › Password, recovery key, remember on this device ----------
+function securityCard() {
+  const info = recoveryInfo(S.enc), box = h('section', { class: 'card' }, h('h2', null, 'Password & recovery · ' + spaceLabel()));
+  box.append(h('p', { class: 'small' }, info.has ? 'A recovery key is set. If this password is ever forgotten, the recovery key opens the file and lets you choose a new password.' : 'No recovery key is set. If the password is forgotten, nobody can open this file again, not even me. Set a recovery key now.'));
+  if (info.hint) box.append(h('p', { class: 'small' }, h('b', null, 'Hint: '), info.hint));
+  if (canEdit()) box.append(h('div', { class: 'row' }, h('button', { class: info.has ? 'btn' : 'btn primary', onclick: openRecovery }, info.has ? 'Edit recovery key' : 'Set a recovery key'), h('button', { class: 'btn', onclick: openChangePassword }, 'Change password')));
+  box.append(toggleRow('Remember the password on this device', () => !!remembered(S.sid), v => { if (!S.pw) return; setRemembered(S.sid, v ? S.pw : ''); toast(v ? 'Remembered on this device' : 'Forgotten on this device'); }),
+    h('p', { class: 'small' }, 'When on, this space opens without typing the password on this device. Anyone who can use this device can then open it. Off is safer on a shared computer.'));
+  return box;
+}
+function openRecovery() {
+  const had = recoveryInfo(S.enc).has;
+  sheetForm(had ? 'Edit recovery key' : 'Set a recovery key', api => {
+    const key = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Recovery key (at least 8 characters)', 'aria-label': 'Recovery key' });
+    const show = h('button', { type: 'button', class: 'link', onclick: () => { key.type = key.type === 'password' ? 'text' : 'password'; show.textContent = key.type === 'password' ? 'Show' : 'Hide'; } }, 'Show');
+    const hint = h('input', { type: 'text', maxlength: 80, autocomplete: 'off', placeholder: 'Hint to remind you (do not write the key itself)', 'aria-label': 'Hint', value: recoveryInfo(S.enc).hint });
+    if (had) currentRecoveryKey(S.enc, S.pw).then(k => { if (k) key.value = k; });
+    const go = h('button', { type: 'button', class: 'btn primary big' }, 'Save recovery key');
+    go.onclick = () => {
+      const k = key.value.trim(); if (k.length < 8) return api.fail('Choose a recovery key of at least 8 characters.');
+      if (k === S.pw) return api.fail('The recovery key must be different from the password.');
+      api.run(go, 'Saving…', () => envEdit(t => addRecovery(t, S.pw, k, hint.value))).then(ok => ok && toast('Recovery key saved ✓'));
+    };
+    const off = had ? h('button', { type: 'button', class: 'btn danger', onclick: () => { if (!confirm('Remove the recovery key? A forgotten password then cannot be recovered.')) return; api.run(off, 'Removing…', () => envEdit(t => dropRecovery(t))); } }, 'Remove recovery key') : null;
+    return h('div', null, h('p', { class: 'small' }, 'This is a second way in, chosen by you. If you ever forget the password, type this key on the lock screen to open the file, then choose a new password.'),
+      h('p', { class: 'warnbox' }, 'Anyone who knows this key can open this file, so make it long, and different from the password. Keep it somewhere safe, such as written on paper.'),
+      h('label', null, 'Recovery key'), key, h('div', { class: 'row' }, show),
+      h('label', null, 'Hint (shown on the lock screen, before unlocking)'), hint,
+      h('div', { class: 'small' }, 'The hint is visible to anyone who can see the file, so give a clue, not the key.'),
+      h('div', { class: 'actions' }, go, off));
+  });
+}
+function recoveryNudge() {
+  if (!canEdit() || !S.data || recoveryInfo(S.enc).has) return null;
+  let snooze = 0; try { snooze = +localStorage.getItem('arthik.recsnooze.' + S.sid) || 0; } catch {}
+  if (Date.now() < snooze) return null;
+  return h('div', { class: 'fresh old' }, h('span', null, '⚠ No recovery key is set for ' + spaceLabel() + '. If you forget the password, the data is lost for good. '),
+    h('button', { class: 'btn', type: 'button', onclick: openRecovery }, 'Set recovery key'),
+    h('button', { class: 'link', type: 'button', onclick: e => { try { localStorage.setItem('arthik.recsnooze.' + S.sid, String(Date.now() + 14 * 86400000)); } catch {} e.target.closest('.fresh').remove(); } }, 'Later'));
 }
 function pageSettings() {
   const ex = expenseBooks(S.data);
@@ -2571,13 +2814,14 @@ function pageSettings() {
       h('p', null, 'Dropbox › Apps › Arthik › arthik-data.json'), h('p', { class: 'small' }, 'Last saved ' + (S.modified ? new Date(S.modified).toLocaleString('en-IN') : 'unknown') + (S.offline ? ' (offline copy)' : '')),
       h('p', { class: 'small' }, 'Download backup lets you choose which books to include, and whether the file is locked with your data password.'),
       h('p', { class: 'small' }, `${wealthBooks(S.data).length} Wealth book(s) and ${ex.length} Expense book(s) in this file. Use the book picker at the top to switch.`),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openBackup }, 'Download backup…'), canEdit() ? h('button', { class: 'btn', onclick: openChangePassword }, 'Change data password') : null, canEdit() ? h('button', { class: 'btn', onclick: () => openPickLists() }, 'Pick lists…') : null)),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: openBackup }, 'Download backup…'), canEdit() ? h('button', { class: 'btn', onclick: () => openPickLists() }, 'Pick lists…') : null)),
+    securityCard(),
     booksCard(),
     canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Live prices'), h('p', { class: 'small' }, 'Fetch current prices for stocks, funds, gold and silver.'), h('button', { class: 'btn', onclick: openPriceSettings }, 'Price settings…')) : null,
     (currentBook() && currentBook().bookType === 'EXPENSE') ? h('section', { class: 'card' }, h('h2', null, 'Manage this book'), h('p', { class: 'small' }, canEdit() ? 'Add, rename, recolour or archive.' : 'Sign in to Dropbox to make changes.'), h('div', { class: 'row' }, h('a', { class: 'btn', href: '#/accounts' }, 'Accounts'), h('a', { class: 'btn', href: '#/categories' }, 'Categories'), h('a', { class: 'btn', href: '#/budgets' }, 'Budgets'))) : null,
     h('section', { class: 'card' }, h('h2', null, 'Excel'), h('p', { class: 'small' }, 'Download the open book as an Excel file, edit it, and upload it back. Works for Wealth and Expense books.'), h('button', { class: 'btn', onclick: openExcel }, 'Excel download / upload')),
     canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Add from an old backup'), h('p', { class: 'small' }, 'Merge an older Android or web backup into this data without replacing anything.'), h('button', { class: 'btn', onclick: openMergeBackup }, 'Add from a backup file')) : null,
-    S.space === 'me' && canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Daily snapshots'), h('p', { class: 'small' }, 'A copy of your data is kept in Dropbox every day (last 30 days). Go back to any day if something goes wrong.'), h('button', { class: 'btn', onclick: openSnapshots }, 'See snapshots / restore')) : null,
+    (S.space === 'me' || isJewOnly()) && canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Daily snapshots'), h('p', { class: 'small' }, 'A copy of your data is kept in Dropbox every day (last 30 days). Go back to any day if something goes wrong.'), h('button', { class: 'btn', onclick: openSnapshots }, 'See snapshots / restore')) : null,
     householdCard(),
     !S.enc || S.space === 'shared' ? null : h('section', { class: 'card' }, h('h2', null, 'Replace data'), h('p', { class: 'small' }, 'Load a newer Android backup over this file.'), h('button', { class: 'btn', onclick: () => screenSetup(true) }, 'Replace from a backup file')),
     h('section', { class: 'card' }, h('h2', null, 'Help'), h('button', { class: 'btn', onclick: () => openGuide(false) }, 'Show the quick tour again')),
@@ -2586,7 +2830,7 @@ function pageSettings() {
     h('section', { class: 'card' }, h('h2', null, 'Session'), h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: lock }, 'Lock now'),
       S.enc ? h('button', { class: 'btn', onclick: refresh }, 'Reload from Dropbox') : null,
-      h('button', { class: 'btn danger', onclick: () => { if (confirm('Sign out of Dropbox on this device?')) { if (S.space === 'shared') { dbx.shared.signOut(); try { localStorage.removeItem('arthik.shared'); } catch {} S.space = 'me'; } else dbx.signOut(); S.data = null; S.enc = null; try { localStorage.removeItem(CACHE); } catch {} screenWelcome(); } } }, 'Sign out'))));
+      h('button', { class: 'btn danger', onclick: signOutAll }, 'Sign out'))));
 }
 async function refresh() {
   try { const f = await cl().download(); if (f) { S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave(); S.data = null; screenUnlock('Reloaded. Enter your password.'); } }
@@ -2598,24 +2842,38 @@ function setTheme(t) { try { if (t) localStorage.setItem('arthik.theme', t); els
 function applyTheme() { let t = null; try { t = localStorage.getItem('arthik.theme'); } catch {} if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
 applyTheme();
 
+// ---------- Jewellery wiring ----------
+const isJewOnly = () => S.space === 'shared' && !!S.data && activeBooks(S.data).length > 0 && activeBooks(S.data).every(b => b.bookType === 'JEWELLERY');
+const photoRoot = b => S.space === 'shared' ? sharedCfg().path.replace(/\/[^/]*$/, '') + '/photos' : '/jewellery-photos/' + b.bid;
+const J = makeJewel({ h, sheetForm, toast, mutate, canEdit, currentBook, chipRow, bookHeader, route, closeModal, photoRoot,
+  who: () => S.space === 'shared' ? (sharedCfg().name || 'Someone') : 'Me',
+  pc: () => S.space === 'shared' ? dbx.shared : dbx.personal });
+function pageSettingsJ(book) {
+  const jo = isJewOnly(), ps = (book.pieces || []).filter(p => !p.deletedAt).length;
+  return h('div', null, bookHeader('Settings', 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only')),
+    h('section', { class: 'card' }, h('h2', null, book.name), h('p', { class: 'small' }, ps + ' item(s). Jewellery has no money values and is not part of Net Worth, Expense totals or Financial health.'),
+      h('div', { class: 'row' }, h('a', { class: 'btn', href: '#/locations' }, 'Places'), h('a', { class: 'btn', href: '#/trash' }, 'Trash'))),
+    securityCard(),
+    S.space === 'me' && canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Share this book'), h('p', { class: 'small' }, 'Share only this book with one person. It gets its own Dropbox folder, its own password and its own encrypted file, so they cannot see any other book of yours. You share just that folder in Dropbox.'),
+      h('button', { class: 'btn primary', onclick: () => openCreateShared(book) }, 'Share this book…')) : null,
+    S.space === 'me' ? booksCard() : null,
+    jo ? householdCard() : null,
+    (S.space === 'me' || jo) && canEdit() ? h('section', { class: 'card' }, h('h2', null, 'Daily snapshots'), h('p', { class: 'small' }, 'A copy of this book’s data is kept every day (last 30 days). Photos are never overwritten, so they are not copied again.'), h('button', { class: 'btn', onclick: openSnapshots }, 'See snapshots / restore')) : null,
+    h('section', { class: 'card' }, h('h2', null, 'Appearance'), h('div', { class: 'row' }, ['Light', 'Dark', 'Match device'].map(t => h('button', { class: 'btn', onclick: () => { setTheme(t === 'Match device' ? null : t.toLowerCase()); route(); } }, t)))),
+    h('section', { class: 'card' }, h('h2', null, 'Session'), h('div', { class: 'row' }, h('button', { class: 'btn', onclick: lock }, 'Lock now'), S.enc ? h('button', { class: 'btn', onclick: refresh }, 'Reload from Dropbox') : null, h('button', { class: 'btn danger', onclick: signOutAll }, 'Sign out'))));
+}
+
 // ---------- start ----------
 async function start() {
   screenBusy('Loading…');
   let ret = false;
   try { ret = await dbx.finishSignInIfReturning(); } catch (e) { S.error = e.message; return screenWelcome(); }
+  migrateSpaces();
   if (ret === 'shared') return screenJoin();
-  if (!dbx.isSignedIn()) { if (dbx.shared.isSignedIn() && sharedCfg().path) return openShared(); return screenWelcome(); }
-  try {
-    const f = await dbx.download();
-    if (!f) { S.enc = null; return screenSetup(false); }
-    S.enc = f.text; S.rev = f.rev; S.modified = f.modified; S.offline = false; cacheSave();
-  } catch (e) {
-    if (e.message === 'NOT_SIGNED_IN') return screenWelcome();
-    const c = cacheLoad();
-    if (!c) { S.error = e.message; return screenWelcome(); }
-    S.enc = c.enc; S.rev = c.rev; S.modified = c.modified; S.offline = true;
-  }
-  screenUnlock();
+  const hasMe = dbx.isSignedIn(), hasSh = dbx.shared.isSignedIn() && spaces().length > 0;
+  if (!hasMe && !hasSh) return screenWelcome();
+  if (hasSh) return screenSpaces();
+  return loadMine();
 }
 start();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});

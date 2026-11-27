@@ -308,3 +308,48 @@ input[type=password],input[type=file],select{box-sizing:border-box;max-width:100
 /* wealth edit form: tabs and tappable entries */
 .erow.clk{cursor:pointer;border-radius:8px;padding-left:6px;padding-right:6px}.erow.clk:hover{background:var(--soft)}.erow.on{background:var(--soft);outline:2px solid var(--pri)}
 .sheet .tabrow{margin-bottom:6px}
+
+/* ---- spaces list, Space picker, remember checkbox ---- */
+.spaces{display:flex;flex-direction:column;gap:10px;margin:12px 0 6px}
+.srow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card,#fff);color:inherit;font:inherit;cursor:pointer;min-height:60px}
+.srow:hover,.srow:focus-visible{border-color:var(--brand,#0b7a6b);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand,#0b7a6b) 18%,transparent);outline:none}
+.sico{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--brand,#0b7a6b) 14%,transparent);font-size:18px;flex:none}
+.sico.sh{background:color-mix(in srgb,#7c5cd6 16%,transparent)}
+.stxt{display:flex;flex-direction:column;min-width:0;flex:1}
+.stxt b{font-size:16px}.stxt small{color:var(--mut,#6b7280);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srem{font-size:11px;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--brand,#0b7a6b) 14%,transparent);flex:none}
+.sgo{font-size:22px;color:var(--mut,#6b7280);flex:none}
+.spacebox{margin:0 0 10px}.spacelbl{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut,#6b7280);margin:0 0 3px}
+.spacepick{font-weight:600}
+label.chk{display:flex;align-items:center;gap:8px;margin:10px 0 4px;font-size:14px;cursor:pointer}
+label.chk input{width:20px;height:20px;flex:none}
+
+/* ---- Jewellery ---- */
+.jbtns{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0 14px}
+.jbig{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:132px;padding:16px 10px;border-radius:18px;border:1px solid var(--line);background:var(--card);color:var(--ink2);text-decoration:none;text-align:center}
+.jbig:hover,.jbig:focus-visible{border-color:var(--brand);outline:none}
+.jbig b{font-size:19px}.jbig small{color:var(--mut)}
+.jico{width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--pri-soft);color:var(--pri);font-size:26px}
+.jimg{width:56px;height:56px;border-radius:12px;object-fit:cover;background:var(--soft);flex:none}
+img.ph{animation:jph 1.2s ease-in-out infinite}@keyframes jph{50%{opacity:.45}}
+img.bad{opacity:.35}
+.jmove{display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit}
+.jhero{border-radius:18px;overflow:hidden;background:var(--soft);margin:0 0 12px;text-align:center;cursor:zoom-in}
+.jheroimg{width:100%;max-height:58vh;object-fit:contain;display:block;margin:0 auto;min-height:180px}
+.jtop{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.jnow{margin:2px 0 8px}
+.jslip{display:inline-block;margin:6px 0;cursor:zoom-in}.jslip .jimg{width:96px;height:96px}
+.jhist{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.jhist:first-of-type{border-top:0}
+.jdot{width:10px;height:10px;border-radius:50%;background:var(--pri);margin-top:6px;flex:none}
+.jgrow{flex:1;min-width:0}.jacts{display:flex;flex-direction:column;gap:2px;align-items:flex-end}
+.jtr{display:flex;align-items:center;gap:12px;margin:0 0 6px}
+.pprev{margin:0 0 8px}.pprev .jimg{width:120px;height:120px}
+.pfield .row{display:flex;gap:8px;flex-wrap:wrap}
+.jview{background:rgba(0,0,0,.88)!important;display:flex;align-items:center;justify-content:center}
+.jfull{max-width:96vw;max-height:94vh;display:flex;flex-direction:column;align-items:center;gap:10px}
+.jbig.jfullimg,img.jbig{max-width:96vw;max-height:84vh;width:auto;height:auto;border-radius:10px;min-height:0}
+.jrow{padding:10px 0;border-top:1px solid var(--line)}.jrow:first-child{border-top:0}
+.jrow b{font-size:16px}.jrow>div{min-width:0}
+.jnow{font-size:22px;font-weight:600;color:var(--ink2);margin:2px 0 8px;text-transform:none}
+main input[type=search]{width:100%;box-sizing:border-box}
+.sheet select{width:100%;box-sizing:border-box}
