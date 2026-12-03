@@ -103,7 +103,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
     add('mf', { src: x, name: x.schemeName, sub: [x.fundHouse, x.platformName].filter(Boolean).join(' · '), value, cost: invested,
       lines: [`${units.toFixed(3)} units · invested ${money(invested)}${gain === null ? '' : ' · ' + pct(gain)}`,
               x.lastFetchedNav == null ? 'No saved NAV yet — valued at your average cost' : `NAV ${nav.toFixed(4)} as of ${fmtDate(x.lastFetchedAt)}`,
-              ...(x.sip && !x.sip.isHeld ? [`SIP ${money(x.sip.sipAmount)}/month`] : [])], excluded: x.excludeFromNetWorth });
+              ...(x.sip && !x.sip.isHeld ? [`SIP ${money(x.sip.sipAmount)}/month`] : []), ...txLines(es)], excluded: x.excludeFromNetWorth });
   });
 
   live(book.dematHoldings).forEach(x => {
@@ -112,7 +112,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
     const value = x.unitsHeld * price;
     const cost = x.avgBuyPrice > 0 ? x.unitsHeld * x.avgBuyPrice : 0;
     add('demat', { src: x, name: x.stockSymbol, sub: [x.exchangeCode, x.accountName].filter(Boolean).join(' · '), value, cost,
-      lines: [`${x.unitsHeld} units · avg ${money(x.avgBuyPrice)}`, x.lastFetchedPrice == null ? 'No saved price — valued at your average cost' : `Price ${money(price)} as of ${fmtDate(x.lastFetchedAt)}`], excluded: x.excludeFromNetWorth });
+      lines: [`${x.unitsHeld} units · avg ${money(x.avgBuyPrice)}`, x.lastFetchedPrice == null ? 'No saved price — valued at your average cost' : `Price ${money(price)} as of ${fmtDate(x.lastFetchedAt)}`, ...txLines(x.entries, 'No transactions yet · open and use the Transactions tab')], excluded: x.excludeFromNetWorth });
   });
 
   // v0.7.4: holdings from broker statements / the Investments tab (web only); MF go with mutual funds, the rest with shares
@@ -122,7 +122,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
     add(x.kind === 'MF' ? 'mf' : 'demat', { src: x, hold: true, kind: x.kind || 'OTHER', broker: x.broker || '', name: x.name, sub: [x.broker, x.accountId, x.tag].filter(Boolean).join(' · '), value, cost,
       lines: [`${+units.toFixed(4)} ${x.kind === 'MF' ? 'units' : 'qty'} · avg ${price2(x.avgPrice)} · invested ${money(cost)}${gain === null ? '' : ' · ' + pct(gain)}`,
               +x.price > 0 ? `${x.kind === 'MF' ? 'NAV' : 'Price'} ${price2(price)}${x.priceDate ? ' as of ' + fmtDate(x.priceDate) : ''}` : 'No price saved — valued at your average cost',
-              ...(x.sip && x.sip.sipAmount > 0 && !x.sip.isHeld ? [`SIP ${money(x.sip.sipAmount)}/month`] : [])], excluded: x.excludeFromNetWorth });
+              ...(x.sip && x.sip.sipAmount > 0 && !x.sip.isHeld ? [`SIP ${money(x.sip.sipAmount)}/month`] : []), ...txLines(x.entries, 'No transactions yet · open and use the Transactions tab')], excluded: x.excludeFromNetWorth });
   });
 
   live(book.insurancePolicies).forEach(x => {
@@ -211,6 +211,13 @@ export function setCurrency(code) {
   catch { SYM = code + ' '; }
 }
 /** Price with paise, e.g. ₹303.03 (for per-unit prices and NAVs) */
+/** Transaction lines for a card: newest 3, then "+ n more". Entries share one shape (units +/-, invested, nav, date). */
+export function txLines(es, empty) {
+  es = es || []; if (!es.length) return empty ? [empty] : [];
+  const s = [...es].sort((a, b) => b.purchaseDate - a.purchaseDate), one = e => { const q = +e.unitsAllotted || 0, sell = q < 0, nm = sell ? 'Sell' : e.isSip ? 'SIP' : 'Buy';
+    return `${fmtDate(e.purchaseDate)} · ${nm} ${+Math.abs(q).toFixed(4)} @ ${price2(e.navAtPurchase)} = ${money(Math.abs(sell ? (e.saleAmount ?? e.investedAmount) : e.investedAmount))}`; };
+  return [`Transactions (${es.length}), latest first`, ...s.slice(0, 3).map(one), ...(s.length > 3 ? [`+ ${s.length - 3} more · open to see all`] : [])];
+}
 export function price2(n) { if (n == null || isNaN(n)) return '—'; const a = Math.abs(n), w = Math.floor(a), f = Math.round((a - w) * 100); const base = money(f === 100 ? w + 1 : w); return (n < 0 ? '-' : '') + base + (MASK ? '' : '.' + String(f === 100 ? 0 : f).padStart(2, '0')); }
 export function money(n) {
   if (n == null || isNaN(n)) return '—';

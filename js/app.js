@@ -832,7 +832,7 @@ function toHolding(l) {
   const x = l.src;
   if (l.arr === 'mutualFunds') { const es = (x.entries || []).filter(e => !e.isDeleted), u = es.reduce((a, e) => a + (e.unitsAllotted || 0), 0), inv = es.reduce((a, e) => a + (e.investedAmount || 0), 0), po = planOptionOf(x.schemeName);
     return { broker: l.broker, accountId: '', kind: 'MF', name: x.schemeName, isin: '', units: +u.toFixed(4), avgPrice: u > 0 ? +(inv / u).toFixed(4) : 0, price: +x.lastFetchedNav > 0 ? +x.lastFetchedNav : 0, priceDate: x.lastFetchedAt || null, tag: '', plan: po.plan, option: po.option, amfi: x.schemeCode || '', folio: x.folioNumber || '', note: '', sip: x.sip || null, entries: JSON.parse(JSON.stringify(es)), excludeFromNetWorth: !!x.excludeFromNetWorth, isArchived: false }; }
-  return { broker: l.broker, accountId: '', kind: l.kind, name: x.stockSymbol, isin: '', units: +x.unitsHeld || 0, avgPrice: +x.avgBuyPrice || 0, price: +x.lastFetchedPrice > 0 ? +x.lastFetchedPrice : 0, priceDate: x.lastFetchedAt || null, tag: '', plan: '', option: '', amfi: '', folio: '', note: '', sip: null, entries: [], excludeFromNetWorth: !!x.excludeFromNetWorth, isArchived: false };
+  return { broker: l.broker, accountId: '', kind: l.kind, name: x.stockSymbol, isin: '', units: +x.unitsHeld || 0, avgPrice: +x.avgBuyPrice || 0, price: +x.lastFetchedPrice > 0 ? +x.lastFetchedPrice : 0, priceDate: x.lastFetchedAt || null, tag: '', plan: '', option: '', amfi: '', folio: '', note: '', sip: null, entries: JSON.parse(JSON.stringify(x.entries || [])), excludeFromNetWorth: !!x.excludeFromNetWorth, isArchived: false };
 }
 function openConvertOld() {
   const book = currentBook(), list = legacyList(book);
@@ -1413,6 +1413,29 @@ const fdDays = s => ((+s._ty || 0) * 12 + (+s._tm || 0)) * 30.4375 + (+s._td || 
 const fdAutoWhy = s => s.payoutMode === 'PAYOUT' ? 'interest is paid out regularly, so it works as simple interest.' : (fdDays(s) > 0 && fdDays(s) < 180 ? 'a short FD (under 180 days) normally uses simple interest.' : 'a cumulative FD compounds, usually every quarter.');
 function fdAuto(s) { s.interestType = s.payoutMode === 'PAYOUT' || (fdDays(s) > 0 && fdDays(s) < 180) ? 'SIMPLE' : 'COMPOUND'; if (s.interestType === 'COMPOUND' && !['MONTHLY', 'QUARTERLY', 'ANNUALLY', 'CUMULATIVE'].includes(s.compoundingFrequency)) s.compoundingFrequency = 'QUARTERLY'; }
 const INS_BASIS = { TERM: 'NONE', HEALTH: 'NONE', ULIP: 'MARKET', PENSION: 'GUARANTEED', MONEY_BACK: 'GUARANTEED', ENDOWMENT: 'BONUS', OTHER: 'OTHER' };
+// ----- buy / sell transactions for mutual funds, shares and broker holdings (all share one entry shape) -----
+// An entry: {units (+buy / -sell), investedAmount (cost; for a sell it is the cost removed), navAtPurchase (price), saleAmount (sells), purchaseDate, isSip, txType}
+function reCost(ents, ou, oc) {
+  let u = ou, c = oc; const order = ents.map((e, i) => [e, i]).sort((a, b) => ((a[0].purchaseDate || 0) - (b[0].purchaseDate || 0)) || a[1] - b[1]);
+  for (const [e] of order) { const q = +e.unitsAllotted || 0;
+    if (q >= 0) { u += q; c += +e.investedAmount || 0; }
+    else { const sl = -q; if (sl > u + 1e-6) return { err: 'You are selling ' + +sl.toFixed(4) + ' but only ' + +Math.max(0, u).toFixed(4) + ' were held on ' + fmtDate(e.purchaseDate) + '.' };
+      const avg = u > 1e-9 ? c / u : 0; e.investedAmount = -Math.round(sl * avg * 100) / 100; u -= sl; c += e.investedAmount; } }
+  if (u < 1e-6) { u = 0; c = 0; } return { u, c };
+}
+const txTypeOf = e => e.txType || ((+e.unitsAllotted || 0) < 0 ? 'SELL' : e.isSip ? 'SIP' : 'BUY');
+const r2 = v => Math.round(v * 100) / 100;
+const txOpening = (st, uK, aK) => { const es = st.entries || []; st._openU = (+st[uK] || 0) - es.reduce((a, e) => a + (+e.unitsAllotted || 0), 0); st._openC = (+st[uK] || 0) * (+st[aK] || 0) - es.reduce((a, e) => a + (+e.investedAmount || 0), 0); };
+const txAfter = (uK, aK) => (st, ents) => { const r = reCost(ents, st._openU || 0, st._openC || 0); if (r.err) return r.err;
+  if (uK) { st[uK] = String(Math.round(r.u * 10000) / 10000); st[aK] = r.u > 1e-9 ? String(Math.round(r.c / r.u * 10000) / 10000) : '0'; st._force = [uK, aK]; } return ''; };
+const txSum = (uK, aK, what) => (st, ents) => { const r = reCost(JSON.parse(JSON.stringify(ents)), st._openU || 0, st._openC || 0); if (r.err) return ''; const gain = ents.filter(e => (+e.unitsAllotted || 0) < 0 && e.saleAmount != null).reduce((a, e) => a + (e.saleAmount - Math.abs(e.investedAmount)), 0);
+  return 'Now: ' + +r.u.toFixed(4) + ' ' + what + (r.u > 0 ? ' · average ' + price2(r.c / r.u) + ' · cost ' + money(r.c) : '') + (ents.some(e => (+e.unitsAllotted || 0) < 0) ? ' · profit booked on sales ' + money(gain) : '') + (st._openU > 1e-9 ? ' · opening balance ' + +st._openU.toFixed(4) + ' ' + what + ' (before the entries below)' : ''); };
+const txLine = e => { const q = +e.unitsAllotted || 0, sell = q < 0, amt = sell ? e.saleAmount : e.investedAmount; return `${sell ? 'Sold' : e.isSip ? 'SIP' : 'Bought'} ${+Math.abs(q).toFixed(4)} @ ${price2(e.navAtPurchase)} = ${money(amt != null ? amt : Math.abs(e.investedAmount))}` + (sell && e.saleAmount != null ? (e.saleAmount - Math.abs(e.investedAmount) >= 0 ? ' · profit ' : ' · loss ') + money(Math.abs(e.saleAmount - Math.abs(e.investedAmount))) : ''); };
+const qtyEntries = (types, what, uK, aK) => ({ key: 'entries', label: 'Transactions', tab: 'Transactions', inputs: [{ k: 'qty', label: 'Quantity' }, { k: 'price', label: 'Price per unit' }], addLabel: 'Add transaction', typeKey: 'txType', typeOf: txTypeOf, types,
+  read: e => ({ vals: { qty: String(Math.abs(e.unitsAllotted)), price: String(e.navAtPurchase) }, type: txTypeOf(e) }),
+  build: ne => { const q = +ne.vals.qty, pr = +ne.vals.price; if (!(q > 0) || !(pr > 0)) return 'Enter the quantity and the price (both above zero).'; const sell = ne.type === 'SELL';
+    return { txType: ne.type, unitsAllotted: sell ? -Math.round(q * 10000) / 10000 : Math.round(q * 10000) / 10000, navAtPurchase: pr, investedAmount: sell ? 0 : r2(q * pr), ...(sell ? { saleAmount: r2(q * pr) } : { saleAmount: null }), purchaseDate: tsOf(ne.date), isSip: ne.type === 'SIP' }; },
+  dateKey: 'purchaseDate', line: txLine, after: txAfter(uK, aK), sum: txSum(uK, aK, what) });
 const WSPEC = {
   fd: { auto: fdAuto, arr: 'fixedDeposits', nameKey: 'name', autoName: ['bankName', 'accountOrCertificateNumber'], autoHint: 'the bank name or the account / certificate number', noun: 'FD / NSC', fields: [
       F.chips('kind', 'Type', [['FD', 'Fixed Deposit'], ['NSC', 'NSC']]), F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account / certificate no.', { ph: 'e.g. 5010 or last 4 digits' }),
@@ -1477,30 +1500,34 @@ Object.assign(WSPEC, {
       F.num('_sipAmt', 'Monthly SIP amount (optional)', { nullable: 1, rs: 1 }), F.date('_sipStart', 'SIP first date', { opt: 1 }), F.chips('_sipHeld', 'SIP status', [['false', 'Running'], ['true', 'Held (paused)']]) ],
     pre: st => { st._sipAmt = st.sip ? String(st.sip.sipAmount) : ''; st._sipStart = st.sip ? st.sip.startDate : null; st._sipHeld = String(!!(st.sip && st.sip.isHeld)); },
     check: rec => rec._sipAmt != null && rec._sipAmt > 0 && !rec._sipStart ? 'Choose the SIP first date (the day of month it is taken).' : '',
-    entries: { key: 'entries', label: 'Purchases', tab: 'Purchases', inputs: [{ k: 'invested', label: 'Amount invested' }, { k: 'nav', label: 'NAV on that day' }], addLabel: 'Add purchase', typeKey: 'isSip', boolType: 1, types: [['false', 'One-time'], ['true', 'SIP']],
-      read: e => ({ vals: { invested: String(e.investedAmount), nav: String(e.navAtPurchase) }, type: String(!!e.isSip) }),
-      build: ne => { const inv = +ne.vals.invested, nav = +ne.vals.nav; if (!(inv > 0) || !(nav > 0)) return 'Enter the amount invested and the NAV (both above zero).';
-        return { investedAmount: Math.round(inv * 100) / 100, navAtPurchase: nav, unitsAllotted: Math.round(inv / nav * 1000) / 1000, purchaseDate: tsOf(ne.date), isSip: ne.type === 'true' }; },
-      dateKey: 'purchaseDate', line: e => `${money(e.investedAmount)} · ${e.unitsAllotted} units @ ${e.navAtPurchase}`, sipKey: 'isSip' },
+    entries: { key: 'entries', label: 'Purchases and redemptions', tab: 'Transactions', inputs: [{ k: 'invested', label: 'Amount (invested / received)' }, { k: 'nav', label: 'NAV on that day' }], addLabel: 'Add transaction', typeKey: 'txType', typeOf: txTypeOf, types: [['BUY', 'One-time'], ['SIP', 'SIP'], ['SELL', 'Redeem (sell)']],
+      read: e => ({ vals: { invested: String((e.unitsAllotted || 0) < 0 ? (e.saleAmount != null ? e.saleAmount : Math.abs(e.investedAmount)) : e.investedAmount), nav: String(e.navAtPurchase) }, type: txTypeOf(e) }),
+      build: ne => { const inv = +ne.vals.invested, nav = +ne.vals.nav; if (!(inv > 0) || !(nav > 0)) return 'Enter the amount and the NAV (both above zero).'; const units = Math.round(inv / nav * 1000) / 1000, sell = ne.type === 'SELL';
+        return { txType: ne.type, investedAmount: sell ? 0 : r2(inv), navAtPurchase: nav, unitsAllotted: sell ? -units : units, ...(sell ? { saleAmount: r2(inv) } : { saleAmount: null }), purchaseDate: tsOf(ne.date), isSip: ne.type === 'SIP' }; },
+      dateKey: 'purchaseDate', line: txLine, after: txAfter(null, null), sum: txSum(null, null, 'units') },
     post: (rec, st, src) => { const old = src ? src.lastFetchedNav : null; if (rec.lastFetchedNav != null && rec.lastFetchedNav !== old) rec.lastFetchedAt = Date.now(); if (rec.lastFetchedNav == null) rec.lastFetchedAt = null;
       if (rec._sipAmt > 0) rec.sip = { ...((src && src.sip) || {}), sipAmount: rec._sipAmt, startDate: rec._sipStart, isHeld: rec._sipHeld === 'true', lastConfirmedDate: (src && src.sip && src.sip.lastConfirmedDate) || null }; else rec.sip = null; delete rec._sipAmt; delete rec._sipStart; delete rec._sipHeld; },
     make: () => ({ schemeCode: '', schemeName: '', folioNumber: '', fundHouse: '', platformName: '', lastFetchedNav: null, lastFetchedAt: null, entries: [], sip: null, isArchived: false }) },
   demat: { arr: 'dematHoldings', nameKey: 'stockSymbol', noun: 'share holding', fields: [
       F.text('stockSymbol', 'Share / stock symbol', { req: 1, ph: 'e.g. TCS' }), F.chips('exchangeCode', 'Exchange', [['NSE', 'NSE'], ['BSE', 'BSE']]), F.pick('accountName', 'Demat account / broker (optional)', 'broker'),
-      F.num('unitsHeld', 'Number of shares', { req: 1, min: 0.0001 }), F.num('avgBuyPrice', 'Average buy price', { req: 1, min: 0.01, rs: 1 }), F.num('lastFetchedPrice', 'Latest price (update it now and then)', { nullable: 1, rs: 1 }) ],
+      F.num('unitsHeld', 'Number of shares (worked out if you add transactions)', { req: 1, zero: 1 }), F.num('avgBuyPrice', 'Average buy price', { req: 1, zero: 1, rs: 1 }), F.num('lastFetchedPrice', 'Latest price (update it now and then)', { nullable: 1, rs: 1 }) ],
+    pre: st => txOpening(st, 'unitsHeld', 'avgBuyPrice'),
+    check: rec => !(rec.unitsHeld > 0) && !(rec.entries || []).length ? 'Enter the number of shares.' : '',
+    entries: qtyEntries([['BUY', 'Buy'], ['SELL', 'Sell']], 'shares', 'unitsHeld', 'avgBuyPrice'),
     post: (rec, st, src) => { const old = src ? src.lastFetchedPrice : null; if (rec.lastFetchedPrice != null && rec.lastFetchedPrice !== old) rec.lastFetchedAt = Date.now(); if (rec.lastFetchedPrice == null) rec.lastFetchedAt = null; },
-    make: () => ({ accountName: '', stockSymbol: '', exchangeCode: 'NSE', unitsHeld: '', avgBuyPrice: '', lastFetchedPrice: null, lastFetchedAt: null, isArchived: false }) },
+    make: () => ({ accountName: '', stockSymbol: '', exchangeCode: 'NSE', unitsHeld: '', avgBuyPrice: '', lastFetchedPrice: null, lastFetchedAt: null, entries: [], isArchived: false }) },
   hold: { arr: 'brokerHoldings', nameKey: 'name', idOf: x => (x.name || '') + (x.broker ? ' (' + x.broker + ')' : ''), noun: 'holding', fields: [
       F.pick('broker', 'Broker / platform', 'broker', { req: 1 }), F.pick('accountId', 'Client ID / account (optional)', 'clientid'),
       F.chips('kind', 'Type', KINDS), F.text('name', 'Name or symbol', { req: 1, ph: 'e.g. TCS, NIFTYBEES or Parag Parikh Flexi Cap' }),
       F.chips('plan', 'Plan', [['', 'Not set'], ['Direct', 'Direct'], ['Regular', 'Regular']], { show: s => s.kind === 'MF' }), F.chips('option', 'Option', [['', 'Not set'], ['Growth', 'Growth'], ['IDCW', 'IDCW'], ['Bonus', 'Bonus']], { show: s => s.kind === 'MF' }),
       F.text('isin', 'ISIN (optional)'), F.text('amfi', 'AMFI scheme code (optional)', { show: s => s.kind === 'MF' }), F.text('folio', 'Folio no. (optional)', { show: s => s.kind === 'MF' }),
-      F.num('units', 'Quantity / units', { req: 1, min: 0.0001 }), F.num('avgPrice', 'Average buy price per unit', { req: 1, zero: 1, rs: 1 }),
+      F.num('units', 'Quantity / units (worked out if you add transactions)', { req: 1, zero: 1 }), F.num('avgPrice', 'Average buy price per unit', { req: 1, zero: 1, rs: 1 }),
       F.num('price', 'Latest price / NAV (update now and then)', { nullable: 1, rs: 1 }),
       F.num('_sipAmt', 'Monthly SIP amount (optional)', { nullable: 1, rs: 1, show: s => s.kind === 'MF' }), F.date('_sipStart', 'SIP first date (if you set a SIP)', { opt: 1, show: s => s.kind === 'MF' }),
       F.chips('_sipHeld', 'SIP status', [['false', 'Running'], ['true', 'Held (paused)']], { show: s => s.kind === 'MF' }) ],
-    pre: st => { st._sipAmt = st.sip ? String(st.sip.sipAmount) : ''; st._sipStart = st.sip ? st.sip.startDate : null; st._sipHeld = String(!!(st.sip && st.sip.isHeld)); },
-    check: rec => rec.kind === 'MF' && rec._sipAmt != null && rec._sipAmt > 0 && !rec._sipStart ? 'Choose the SIP first date (the day of month it is taken).' : '',
+    pre: st => { st._sipAmt = st.sip ? String(st.sip.sipAmount) : ''; st._sipStart = st.sip ? st.sip.startDate : null; st._sipHeld = String(!!(st.sip && st.sip.isHeld)); txOpening(st, 'units', 'avgPrice'); },
+    entries: qtyEntries([['BUY', 'Buy'], ['SELL', 'Sell'], ['SIP', 'SIP']], 'units', 'units', 'avgPrice'),
+    check: rec => !(rec.units > 0) && !(rec.entries || []).length ? 'Enter the quantity.' : rec.kind === 'MF' && rec._sipAmt != null && rec._sipAmt > 0 && !rec._sipStart ? 'Choose the SIP first date (the day of month it is taken).' : '',
     post: (rec, st, src) => { if (rec.kind === 'MF' && rec._sipAmt > 0) rec.sip = { ...((src && src.sip) || {}), sipAmount: rec._sipAmt, startDate: rec._sipStart, isHeld: rec._sipHeld === 'true', lastConfirmedDate: (src && src.sip && src.sip.lastConfirmedDate) || null }; else rec.sip = null; delete rec._sipAmt; delete rec._sipStart; delete rec._sipHeld; if (!rec.entries) rec.entries = (src && src.entries) || [];
       const old = src ? src.price : null; if (rec.price != null && rec.price !== old) rec.priceDate = Date.now(); if (rec.price == null) rec.priceDate = null; rec.isin = (rec.isin || '').trim().toUpperCase(); if (rec.kind !== 'MF') { rec.plan = ''; rec.option = ''; rec.amfi = ''; rec.folio = ''; } },
     make: () => ({ uid: newUid(), broker: '', accountId: '', sip: null, entries: [], kind: 'STOCK', plan: '', option: '', amfi: '', folio: '', name: '', isin: '', units: '', avgPrice: '', price: null, priceDate: null, tag: '', isArchived: false }) },
@@ -1745,17 +1772,18 @@ function openWealth(key, it, preset) {
     };
     const wraps = spec.fields.map(() => h('div', null)); fieldsBox.append(...wraps);
     const refreshNotes = () => spec.fields.forEach((f, ix) => { if (f.t === 'note') { const n = renderField(f); wraps[ix].replaceChildren(...(n ? [n] : [])); } });
+    const chg = fn => { const bak = JSON.stringify(ents); fn(); if (ent.after) { const m = ent.after(st, ents); if (m) { ents.splice(0, ents.length, ...JSON.parse(bak)); api.fail(m); paint(); return false; } } api.fail(''); paint(); return true; };
     const paint = () => {
       if (spec.fix) spec.fix(st);
       if (spec.auto && st._auto) spec.auto(st);
       spec.fields.forEach((f, ix) => {
         const w = wraps[ix]; const vis = !f.show || f.show(st); w.hidden = !vis; if (!vis) return;
         if (w._done && typeof f.label === 'function') { const lb = w.querySelector('.flbl'); if (lb) lb.textContent = fl(f); }
-        if (!(f.t === 'chips' || f.t === 'note') && w._done) return;
+        if (!(f.t === 'chips' || f.t === 'note') && w._done && !(st._force && st._force.includes(f.k))) return;
         w._done = true; const node = renderField(f); w.replaceChildren(...(node ? [node] : []));
       });
       if (spec.autoName) { updPrev(); if (!prev.parentNode) { let li = 0; spec.fields.forEach((f, ix) => { if (spec.autoName.includes(f.k)) li = ix; }); wraps[li].after(prev); } }
-      st._repaint = paint;
+      st._force = null; st._repaint = paint;
       if (spec.extra) { const xn = spec.extra(st, paint, api, isEdit, src); extraBox.replaceChildren(...(xn ? [xn] : [])); }
       if (ent) {
         const sorted = ents.map((e, i) => ({ e, i })).sort((a, b) => b.e[ent.dateKey] - a.e[ent.dateKey]);
@@ -1767,18 +1795,17 @@ function openWealth(key, it, preset) {
           if (ent.build) { row = ent.build(ne, st, ui.edit != null ? ents.filter((_, k) => k !== ui.edit) : ents); if (typeof row === 'string') return api.fail(row); }
           else { const v = Math.round(parseFloat(ne.vals.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter a date and an amount above zero for the entry.');
             row = { amount: v, [ent.dateKey]: tsOf(ne.date), ...(ent.typeKey ? { [ent.typeKey]: ne.type } : {}), ...(ent.extra || {}), ...(key === 'ppf' ? { note: '' } : {}) }; }
-          if (ui.edit != null && ents[ui.edit]) { const old = ents[ui.edit]; ents[ui.edit] = { ...old, ...row, ...(old.dueDate != null && row.dueDate != null ? { dueDate: old.dueDate } : {}) }; ui.edit = null; ne.date = dstr(Date.now()); ne.vals = {}; }
-          else { ents.push(row); ne.vals = {}; }
-          api.fail(''); paint(); } }, ui.edit != null ? 'Save this entry' : '+ ' + ent.addLabel);
+          chg(() => { if (ui.edit != null && ents[ui.edit]) { const old = ents[ui.edit]; ents[ui.edit] = { ...old, ...row, ...(old.dueDate != null && row.dueDate != null ? { dueDate: old.dueDate } : {}) }; ui.edit = null; ne.date = dstr(Date.now()); ne.vals = {}; }
+            else { ents.push(row); ne.vals = {}; } }); } }, ui.edit != null ? 'Save this entry' : '+ ' + ent.addLabel);
         const show = e => ent.line ? ent.line(e) : money(e.amount);
-        const tname = e => ent.types ? ((ent.types.find(t => t[0] === String(e[ent.typeKey])) || [0, ''])[1]) : '';
-        entBox.replaceChildren(h('div', { class: 'flbl' }, ent.label),
+        const tname = e => ent.types ? ((ent.types.find(t => t[0] === (ent.typeOf ? ent.typeOf(e) : String(e[ent.typeKey]))) || [0, ''])[1]) : '';
+        entBox.replaceChildren(h('div', { class: 'flbl' }, ent.label), ent.sum ? h('div', { class: 'small autonote' }, ent.sum(st, ents)) : null,
           ent.types ? chipRow(ent.types, () => ne.type, v => { ne.type = v; }) : null,
           ent.mode ? chipRow(ent.mode.opts, () => ne.mode, v => { ne.mode = v; }) : null,
           ui.edit != null ? h('div', { class: 'small autonote' }, 'Correcting an entry. Change what is wrong and tap “Save this entry”.') : null,
           h('div', { class: 'two' }, h('div', null, dIn), h('div', { class: 'stack' }, ins)), h('div', { class: 'actions' }, add, ui.edit != null ? h('button', { type: 'button', class: 'btn', onclick: () => { ui.edit = null; ne.vals = {}; ne.date = dstr(Date.now()); api.fail(''); paint(); } }, 'Cancel') : null),
           h('div', { class: 'erows' }, sorted.map(({ e, i }) => h('div', { class: 'erow clk' + (ui.edit === i ? ' on' : ''), role: 'button', tabindex: 0, 'aria-label': 'Edit this entry', onclick: () => startEdit(i), onkeydown: ev => { if (ev.key === 'Enter') startEdit(i); } }, h('span', null, fmtDate(e[ent.dateKey]), tname(e) ? ' · ' + tname(e) : ''), h('b', null, show(e)),
-            h('button', { class: 'x', type: 'button', 'aria-label': 'Remove entry', onclick: ev => { ev.stopPropagation(); if (!confirm('Remove this entry?')) return; ents.splice(i, 1); if (ui.edit === i) ui.edit = null; else if (ui.edit > i) ui.edit--; paint(); } }, '×')))),
+            h('button', { class: 'x', type: 'button', 'aria-label': 'Remove entry', onclick: ev => { ev.stopPropagation(); if (!confirm('Remove this entry?')) return; chg(() => { ents.splice(i, 1); if (ui.edit === i) ui.edit = null; else if (ui.edit > i) ui.edit--; }); } }, '×')))),
           sorted.length ? h('div', { class: 'small' }, 'Tap an entry to correct it.') : null);
         if (boxes.ready) showTabs();
       }
