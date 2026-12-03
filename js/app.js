@@ -8,7 +8,7 @@ import { exportBook, planSheets } from './sheets.js';
 import { loanEmi, loanSchedule, loanPrepay, ppfEpfValue, epfParts, ppfAmt } from './calc.js';
 import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.js';
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
-import { skipInBook, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
+import { skipInBook, skipOccurrence, SKIPPABLE, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
 import { COVER_KIND, GOAL_MAP, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
 
@@ -2126,6 +2126,11 @@ function recordRule(rule, all) {  // posts one entry (or every missed one) and m
       r.nextRunAt = stepRule(r); count++; } while (all && count < 400 && isDue(r, now));
   }).then(() => count);
 }
+function skipRule(rule) {  // move the rule to its next date without posting an entry
+  const expect = rule.nextRunAt;
+  return mutateBook(b => { const r = (b.recurringRules || []).find(x => sameRule(x, rule)); if (!r || r.isDeleted) throw new Error('This rule was removed on another device.'); if (r.nextRunAt !== expect) throw new Error('This one was already recorded or skipped on another device.'); r.nextRunAt = stepRule(r); });
+}
+const skipAsk = r => confirm('Skip “' + r.name + '” for ' + new Date(r.nextRunAt).toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '? No entry will be added for that month.');
 function showDue(ignoreSnooze, only) {
   const book = currentBook(); if (!book || book.bookType !== 'EXPENSE' || !canEdit()) return;
   const list = dueRules(book, ignoreSnooze === true).filter(r => !only || sameRule(r, only)); if (!list.length) { closeModal(); return; }
@@ -2137,9 +2142,10 @@ function showDue(ignoreSnooze, only) {
     const again = () => { route(); showDue(ignoreSnooze, only); };
     const rows = list.map(r => { const btn = h('button', { type: 'button', class: 'btn primary' }, 'Record');
       btn.onclick = () => { btn.disabled = true; btn.textContent = '…'; recordRule(r, false).then(() => { toast('Recorded ✓'); again(); }).catch(e => { api.fail(e.message + ' Nothing was changed.'); btn.disabled = false; btn.textContent = 'Record'; }); };
+      const skp = h('button', { type: 'button', class: 'btn ghost' }, 'Skip this month'); skp.onclick = () => { if (!skipAsk(r)) return; skp.disabled = true; skp.textContent = '…'; skipRule(r).then(() => { toast('Skipped ✓'); again(); }).catch(e => { api.fail(e.message + ' Nothing was changed.'); skp.disabled = false; skp.textContent = 'Skip this month'; }); };
       const n = occ(r);
       return h('div', { class: 'item' }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, r.name), h('div', { class: 'ival ' + (TYPE[r.type] || {}).cls }, money(r.amount))),
-        h('div', { class: 'isub' }, (TYPE[r.type] ? TYPE[r.type].label : r.type) + ' · due ' + fmtDate(r.nextRunAt) + (acc[r.accountLocalId] ? ' · ' + niceName(acc[r.accountLocalId]) : '') + (n > 1 ? ' · ' + n + ' missed' : '')), h('div', { class: 'actions' }, btn)); });
+        h('div', { class: 'isub' }, (TYPE[r.type] ? TYPE[r.type].label : r.type) + ' · due ' + fmtDate(r.nextRunAt) + (acc[r.accountLocalId] ? ' · ' + niceName(acc[r.accountLocalId]) : '') + (n > 1 ? ' · ' + n + ' missed' : '')), h('div', { class: 'actions' }, btn, skp)); });
     const all = h('button', { type: 'button', class: 'btn' }, 'Record all (' + total + ')');
     all.onclick = async () => { all.disabled = true; all.textContent = 'Recording…'; try { for (const r of list) await recordRule(r, true); toast('All recorded ✓'); closeModal(); route(); } catch (e) { api.fail(e.message + ' Some may already be recorded; check Entries.'); all.disabled = false; all.textContent = 'Record all (' + total + ')'; route(); showDue(); } };
     const later = h('button', { type: 'button', class: 'btn ghost' }, 'Later');
@@ -2159,6 +2165,7 @@ function pageRecurring() {
         h('div', { class: 'irow' }, h('div', { class: 'iname' }, r.name, r.isPaused ? h('span', { class: 'ttag' }, 'Paused') : due ? h('span', { class: 'ttag down' }, 'Due') : null), h('div', { class: 'ival ' + ty.cls }, ty.sign + money(r.amount))),
         h('div', { class: 'isub' }, ty.label + ' · ' + ruleLabel(r) + (acc[r.accountLocalId] ? ' · ' + niceName(acc[r.accountLocalId]) : '')),
         h('div', { class: 'iline' }, (r.isPaused ? 'Next would be ' : 'Next: ') + fmtDate(r.nextRunAt) + (r.endDate ? ' · ends ' + fmtDate(r.endDate) : '')),
+        ed && due && !r.isPaused && !snoozeEnd(snoozeKey(book.name, r)) ? h('div', { class: 'iline snz' }, h('button', { class: 'btn', type: 'button', onclick: e => { e.stopPropagation(); showDue(true, r); } }, 'Record / skip…')) : null,
         ed && due && !r.isPaused && snoozeEnd(snoozeKey(book.name, r)) ? h('div', { class: 'iline snz' }, '⏰ ' + snoozeTxt(snoozeEnd(snoozeKey(book.name, r))) + ' ', h('button', { class: 'btn primary', type: 'button', onclick: e => { e.stopPropagation(); showDue(true, r); } }, 'Record now')) : null); }))
       : h('p', { class: 'empty' }, ed ? 'No recurring rules yet. Use “+ New rule”.' : 'No recurring rules yet.'));
 }
@@ -2246,7 +2253,7 @@ function showWealthDue(ignoreSnooze, only) {
         btn.textContent = it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' || it.type === 'INSPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
         const nav = it.needsNav ? fl('NAV', inp('NAV', 'nav')) : null;
         const mode = it.type === 'RENT' ? fl('Paid by', h('select', { 'aria-label': 'How was it paid', onchange: e => { st.mode = e.target.value; } }, [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']].map(([v, l]) => h('option', { value: v, selected: v === st.mode }, l)))) : null;
-        const skip = it.type === 'RECV' ? h('button', { type: 'button', class: 'btn ghost' }, 'Not received this month') : null; if (skip) skip.onclick = () => run(skip, 'Moved to next month', () => mutateWealth(b => skipInBook(b, it)));
+        const skip = SKIPPABLE.has(it.type) ? h('button', { type: 'button', class: 'btn ghost' }, it.type === 'RECV' ? 'Not received this month' : 'Skip this month') : null; if (skip) skip.onclick = () => { if (it.type !== 'RECV' && !confirm('Skip ' + it.name + ' for ' + new Date(it.due).toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '? Nothing will be recorded for that month.')) return; run(skip, it.type === 'RECV' ? 'Moved to next month' : 'Skipped ✓', () => mutateWealth(b => skipOccurrence(b, it))); };
         body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'FDPAY' ? 'Interest received' : it.type === 'INSPAY' ? 'Payout received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
         btn.onclick = () => run(btn, 'Recorded ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, nav: st.nav, mode: st.mode }, Date.now(), d)));
       }
@@ -2265,6 +2272,7 @@ function pageWealthRecurring() {
     items.length ? h('div', { class: 'list' }, items.map(it => h('div', { class: 'item' + (ed ? ' clk' : '') + (it.held ? ' paused' : ''), 'data-deco': it.arr === 'brokerHoldings' ? 'hold' : R_KEY[it.type] === 'liability' && isCard({ src: it.ref }) ? 'card' : R_KEY[it.type], role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openWealth(rKey(it), { src: it.ref }) : null },
       h('div', { class: 'irow' }, h('div', { class: 'iname' }, it.name, it.held ? h('span', { class: 'ttag' }, 'Held') : it.due ? h('span', { class: 'ttag down' }, 'Due') : null), h('div', { class: 'ival' }, money(it.amount))),
       h('div', { class: 'isub' }, RTYPES[it.type]), h('div', { class: 'iline' }, (it.due ? 'Due since ' + fmtDate(it.due) : 'Next: ' + fmtDate(it.next)) + (it.pend > 1 ? ' · ' + it.pend + ' pending' : '')),
+      ed && it.due && !it.held && SKIPPABLE.has(it.type) && !snoozeEnd(wKey(book.name, it)) ? h('div', { class: 'iline snz' }, h('button', { class: 'btn', type: 'button', onclick: e => { e.stopPropagation(); showWealthDue(true, it); } }, 'Record / skip…')) : null,
       ed && it.due && !it.held && snoozeEnd(wKey(book.name, it)) ? h('div', { class: 'iline snz' }, '⏰ ' + snoozeTxt(snoozeEnd(wKey(book.name, it))) + ' ', h('button', { class: 'btn primary', type: 'button', onclick: e => { e.stopPropagation(); showWealthDue(true, it); } }, 'Record now')) : null))) :
       h('p', { class: 'empty' }, 'Nothing repeats yet. Add a monthly amount to an EPF, APY, NPS, SIP, Kametti or RD, or add rented property.'));
 }

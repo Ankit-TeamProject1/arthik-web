@@ -8,6 +8,8 @@ export const RTYPES = {
 const ymOf = ts => { const d = new Date(ts); return d.getFullYear() * 12 + d.getMonth(); };
 const dim = (y, m) => new Date(y, m + 1, 0).getDate();
 export function addM(ts, n) { const d = new Date(ts), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, dim(d.getFullYear(), d.getMonth()))); return d.getTime(); }
+// months the user chose to skip (nothing recorded): rec.skips = [{k: type, t: due}]
+const skipYm = (rec, k) => new Set(((rec && rec.skips) || []).filter(x => x.k === k).map(x => ymOf(x.t)));
 const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const dayOf = ts => new Date(ts).getDate();
 // the one date after "anchor" on the chosen day of month (looks back at most 6 months), like Android's RecurringDayOfMonthCalculator
@@ -24,12 +26,12 @@ function walk(anchor, months, filled, now) {
   return { next: first, due: first <= now && pend > 0 ? first : null, pend };
 }
 export function rentPending(r, now) {
-  const done = new Set((r.payments || []).filter(p => p.entryType === 'RENT').map(p => p.dueDate)), out = []; let n = 0, d = addM(r.startDate, 0);
+  const done = new Set([...(r.payments || []).filter(p => p.entryType === 'RENT').map(p => p.dueDate), ...(r.skips || []).filter(x => x.k === 'RENT').map(x => x.t)]), out = []; let n = 0, d = addM(r.startDate, 0);
   while (d <= now && n < 600) { if (!done.has(d)) out.push(d); n++; d = addM(r.startDate, n); }
   return { pending: out, next: out.length ? out[0] : d };
 }
 export function sipStatus(f, now) {
-  const sip = f.sip; const filled = new Set((f.entries || []).filter(e => e.isSip || Math.abs(e.investedAmount - sip.sipAmount) < 1).map(e => ymOf(e.purchaseDate)));
+  const sip = f.sip; const filled = new Set([...(f.entries || []).filter(e => e.isSip || Math.abs(e.investedAmount - sip.sipAmount) < 1).map(e => ymOf(e.purchaseDate)), ...skipYm(f, 'SIP')]);
   const startYm = ymOf(sip.startDate), cur = Math.max(0, ymOf(now) - startYm), pend = []; let next = null;
   const cyc = n => { const s = new Date(sip.startDate), d = new Date(s.getFullYear(), s.getMonth() + n, 1); d.setDate(Math.min(s.getDate(), dim(d.getFullYear(), d.getMonth()))); d.setHours(0, 0, 0, 0); return d.getTime(); };
   for (let n = Math.max(0, cur - 6); n <= cur + 24; n++) { if (filled.has(startYm + n)) continue; const d = cyc(n); if (d <= now) pend.push(d); else { next = d; break; } }
@@ -40,11 +42,11 @@ export function sipStatus(f, now) {
 export function recurringItems(book, now = Date.now()) {
   const L = a => (a || []).filter(x => !x.isArchived), out = [];
   const add = (o) => out.push({ held: false, ...o });
-  L(book.recurringDeposits).forEach(r => { const filled = new Set((r.installments || []).map(e => ymOf(e.installmentDate))); const w = walk(r.startDate, r.tenureMonths, filled, now);
+  L(book.recurringDeposits).forEach(r => { const filled = new Set([...(r.installments || []).map(e => ymOf(e.installmentDate)), ...skipYm(r, 'RD')]); const w = walk(r.startDate, r.tenureMonths, filled, now);
     add({ type: 'RD', arr: 'recurringDeposits', ref: r, id: r.name, name: r.name, amount: r.monthlyInstallment, due: w.due, next: w.next, pend: w.pend }); });
   L(book.epfAccounts).forEach(a => [['EPF_EE', 'EMPLOYEE_EMPLOYER', a.monthlyEeContribution, ' — Employee + employer'], ['EPF_PEN', 'PENSION', a.monthlyPensionContribution, ' — Pension']].forEach(([t, tile, amt, suf]) => {
     if (!(amt > 0)) return;
-    const filled = new Set((a.contributions || []).filter(e => e.tileType === tile && !e.isTransfer && Math.abs(e.amount - amt) < 0.01).map(e => ymOf(e.contributionDate)));
+    const filled = new Set((a.contributions || []).filter(e => e.tileType === tile && !e.isTransfer && Math.abs(e.amount - amt) < 0.01).map(e => ymOf(e.contributionDate)).concat([...skipYm(a, t)]));
     const day = dayOf(a.recurringDepositDate || a.accountOpenDate), nowYm = ymOf(now); let due = null, next = null, pend = 0;
     for (let k = 0; k < 600; k++) { const sd = addM(a.accountOpenDate, k), sym = ymOf(sd), p = new Date(sd); p.setDate(1); p.setMonth(p.getMonth() + 1); p.setDate(Math.min(day, dim(p.getFullYear(), p.getMonth())));
       if (filled.has(sym)) continue; if (next == null) next = p.getTime(); if (sym < nowYm && now >= p.getTime()) { if (due == null) due = sd; pend++; } else break; }
@@ -57,7 +59,7 @@ export function recurringItems(book, now = Date.now()) {
     add({ type: 'SIP', arr: 'mutualFunds', ref: f, id: f.schemeName, name: f.schemeName, amount: f.sip.sipAmount, due: !f.sip.isHeld && s.pend.length ? s.pend[0] : null, next: s.next, pend: s.pend.length, held: !!f.sip.isHeld, needsNav: true }); });
   L(book.brokerHoldings).forEach(f => { if (f.kind !== 'MF' || !f.sip || !(f.sip.sipAmount > 0)) return; const s = sipStatus(f, now);
     add({ type: 'SIP', arr: 'brokerHoldings', ref: f, id: f.name + '|' + (f.broker || ''), name: f.name, amount: f.sip.sipAmount, due: !f.sip.isHeld && s.pend.length ? s.pend[0] : null, next: s.next, pend: s.pend.length, held: !!f.sip.isHeld, needsNav: true }); });
-  L(book.kamettiAccounts).forEach(k => { const filled = new Set((k.entries || []).filter(e => !e.isWon).map(e => ymOf(e.entryDate))); const w = walk(k.recurringDepositDate || k.startDate, k.totalMonths, filled, now);
+  L(book.kamettiAccounts).forEach(k => { const filled = new Set([...(k.entries || []).filter(e => !e.isWon).map(e => ymOf(e.entryDate)), ...skipYm(k, 'KAMETTI')]); const w = walk(k.recurringDepositDate || k.startDate, k.totalMonths, filled, now);
     add({ type: 'KAMETTI', arr: 'kamettiAccounts', ref: k, id: k.name, name: k.name, amount: k.monthlyAmount, due: w.due, next: w.next, pend: w.pend }); });
   (book.rentReceivables || []).filter(r => !r.isArchived).forEach(r => { const s = rentPending(r, now);
     add({ type: 'RENT', arr: 'rentReceivables', ref: r, id: r.propertyName, name: r.propertyName + (r.tenantName ? ' · ' + r.tenantName : ''), amount: r.monthlyRent, due: s.pending[0] ?? null, next: s.next, pend: s.pending.length }); });
@@ -154,6 +156,18 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
     const copy = JSON.parse(JSON.stringify(rec)); delete copy.deletedAt; copy.isArchived = false; copy.interestRate = rate; copy.tenureMonths = months; copy.startDate = start; copy.lastInterestPayoutAt = null;
     if (it.type === 'FDMAT') { copy.principalAmount = amt; copy.tenureExtraDays = 0; } else { copy.monthlyInstallment = amt; copy.installments = []; }
     rec.autoRenewMode = 'DISABLED'; rec.isArchived = true; rec.renewed = true; book[it.arr].push(copy); }
+}
+/** Types that can be skipped for a month. Nothing is recorded; the next month is offered instead. */
+export const SKIPPABLE = new Set(['RD', 'EPF_EE', 'EPF_PEN', 'APY', 'NPS', 'SIP', 'KAMETTI', 'RENT', 'RECV']);
+export function skipOccurrence(book, it, now = Date.now()) {
+  if (it.type === 'RECV') return skipInBook(book, it);
+  if (!SKIPPABLE.has(it.type)) throw new Error('This kind of item cannot be skipped.');
+  const idKey = ID_KEY[it.arr] || 'name';
+  const rec = (book[it.arr] || []).find(x => (it.arr === 'brokerHoldings' ? x.name + '|' + (x.broker || '') === it.id : x[idKey] === it.id) && !x.isArchived); if (!rec) throw new Error('“' + it.id + '” was removed on another device.');
+  const fresh = recurringItems({ [it.arr]: [rec] }, now).find(x => x.type === it.type && x.id === it.id);
+  if (!fresh || fresh.due !== it.due) throw new Error('This one was already recorded or skipped on another device.');
+  if (it.type === 'APY' || it.type === 'NPS') rec.lastContributionDate = it.due;
+  else (rec.skips = rec.skips || []).push({ k: it.type, t: it.due });
 }
 /** "Not received this month": move the due date on by a month, nothing is recorded. */
 export function skipInBook(book, it) { const rec = (book[it.arr] || []).find(x => (x.uid || x.personName) === it.id && !x.isArchived); if (!rec || !rec.nextDueDate) throw new Error('Not found.'); rec.nextDueDate = addM(rec.nextDueDate, 1); }
