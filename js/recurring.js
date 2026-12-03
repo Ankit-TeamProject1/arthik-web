@@ -129,7 +129,7 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
   else if (it.type === 'KAMETTI') (rec.entries = rec.entries || []).push({ amount: amt, entryDate: due, isWon: false });
   else if (it.type === 'EPF_EE' || it.type === 'EPF_PEN') (rec.contributions = rec.contributions || []).push({ amount: amt, contributionDate: due, tileType: it.tile, isTransfer: false });
   else if (it.type === 'APY') { rec.totalContributedSoFar = money((rec.totalContributedSoFar || 0) + amt); rec.lastContributionDate = due; rec.lastUpdatedAt = now; }
-  else if (it.type === 'NPS') { rec.currentValue = money((rec.currentValue || 0) + amt); rec.lastContributionDate = due; rec.lastUpdatedAt = now; }
+  else if (it.type === 'NPS') { rec.totalContributed = money((rec.totalContributed || 0) + amt); rec.lastContributionDate = due; }  // current value is updated by the user
   else if (it.type === 'SIP') { const nav = Number(opts.nav); if (!(nav > 0)) throw new Error('Enter the NAV (price per unit) for this SIP.');
     (rec.entries = rec.entries || []).push({ investedAmount: amt, navAtPurchase: nav, unitsAllotted: Math.round(amt / nav * 1000) / 1000, purchaseDate: due, isSip: true });
     if (it.arr === 'brokerHoldings') { const u = Math.round(amt / nav * 1000) / 1000, oldU = +rec.units || 0, inv = oldU * (+rec.avgPrice || 0) + amt; rec.units = Math.round((oldU + u) * 1000) / 1000; rec.avgPrice = rec.units > 0 ? Math.round(inv / rec.units * 10000) / 10000 : 0; rec.price = nav; rec.priceDate = now; }

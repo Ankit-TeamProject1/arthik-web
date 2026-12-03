@@ -182,8 +182,8 @@ export function makeJewel(X) {
     const paint = () => { const s = q.value.trim().toLowerCase(), by = new Map();
       ps.filter(p => !s || p.name.toLowerCase().includes(s)).forEach(p => { const k = whereNow(b, p); if (!by.has(k)) by.set(k, []); by.get(k).push(p); });
       const order = [...activeLocs(b).map(l => l.id), ...[...by.keys()].filter(k => !activeLocs(b).some(l => l.id === k))].filter(k => by.has(k));
-      box.replaceChildren(...(order.length ? order.map(k => h('section', { class: 'card' }, h('h2', null, locName(b, k) + ' · ' + by.get(k).length),
-        h('div', { class: 'list' }, by.get(k).sort((x, y) => x.name.localeCompare(y.name)).map(p => h('a', { class: 'jmove jrow', href: '#/piece/' + p.id }, img(b, p.photoId, true), h('div', null, h('b', null, p.name), p.notes ? h('div', { class: 'small' }, p.notes.slice(0, 60)) : null)))))) : [empty(s ? 'Nothing matches “' + q.value + '”.' : 'No items yet.')])); };
+      box.replaceChildren(...(order.length ? order.map(k => h('section', { class: 'jsec' }, h('h2', null, locName(b, k) + ' · ' + by.get(k).length),
+        h('div', { class: 'jstrip' }, by.get(k).sort((x, y) => x.name.localeCompare(y.name)).map(p => h('a', { class: 'jtile', href: '#/piece/' + p.id }, img(b, p.photoId, true, 'jtimg'), h('b', null, p.name), p.notes ? h('span', { class: 'small' }, p.notes.slice(0, 40)) : null))))) : [empty(s ? 'Nothing matches “' + q.value + '”.' : 'No items yet.')])); };
     q.addEventListener('input', paint); paint();
     return h('div', null, X.bookHeader('My items', b.name), q, ed() ? h('div', { class: 'row', style: { margin: '10px 0' } }, h('button', { class: 'btn primary', type: 'button', onclick: () => openItem(b) }, '+ Add item')) : null, box);
   }

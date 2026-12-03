@@ -1461,10 +1461,10 @@ const FREQ3 = [['MONTHLY', 'Monthly'], ['QUARTERLY', 'Quarterly'], ['ANNUALLY', 
 Object.assign(WSPEC, {
   nps: { arr: 'npsAccounts', nameKey: 'name', noun: 'NPS account', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. NPS Tier 1' }), F.text('pran', 'PRAN (optional)'), F.pick('pfm', 'Pension fund manager (optional)', 'pfm'), F.chips('tier', 'Tier', [[1, 'Tier 1'], [2, 'Tier 2']]),
-      F.num('currentValue', 'Current value', { req: 1, rs: 1, zero: 1 }), F.num('monthlyContribution', 'Monthly contribution (optional)', { nullable: 1 }), F.num('recurringDayOfMonth', 'Contribution day of month (optional)', { nullable: 1, int: 1 }) ],
+      F.num('totalContributed', 'Contribution value (total money you have put in)', { nullable: 1, rs: 1, zero: 1 }), F.num('currentValue', 'Current value (update this yourself)', { req: 1, rs: 1, zero: 1 }), F.num('monthlyContribution', 'Monthly contribution (optional)', { nullable: 1 }), F.num('recurringDayOfMonth', 'Contribution day of month (optional)', { nullable: 1, int: 1 }) ],
     check: rec => rec.recurringDayOfMonth != null && (rec.recurringDayOfMonth < 1 || rec.recurringDayOfMonth > 31) ? 'The day of month must be between 1 and 31.' : '',
-    post: (rec, st, src) => { rec.lastUpdatedAt = Date.now(); },
-    make: () => ({ name: '', pran: '', pfm: '', tier: 1, currentValue: '', lastUpdatedAt: Date.now(), monthlyContribution: null, recurringDayOfMonth: null, lastContributionDate: null, isArchived: false }) },
+    post: (rec, st, src) => { if (!src || src.currentValue !== rec.currentValue) rec.lastUpdatedAt = Date.now(); },
+    make: () => ({ name: '', pran: '', pfm: '', tier: 1, totalContributed: null, currentValue: '', lastUpdatedAt: Date.now(), monthlyContribution: null, recurringDayOfMonth: null, lastContributionDate: null, isArchived: false }) },
   apy: { arr: 'apyAccounts', nameKey: 'name', noun: 'APY account', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Atal Pension Yojana' }), F.text('pran', 'PRAN (optional)'), F.pick('bankName', 'Bank (optional)', 'bank'), F.text('accountNumber', 'Account no. (optional)'), F.text('ifsc', 'IFSC (optional)'),
       F.num('monthlyContribution', 'Monthly contribution', { req: 1, min: 0.01, rs: 1 }), F.chips('pensionSlab', 'Pension per month', [1000, 2000, 3000, 4000, 5000].map(v => [v, '₹' + v])),
@@ -2112,9 +2112,11 @@ const isDue = (r, now = Date.now()) => !r.isPaused && !r.isDeleted && r.nextRunA
 const sameRule = (a, b) => a.localId != null && b.localId != null ? a.localId === b.localId : (a.name === b.name && a.startDate === b.startDate);
 const snoozeKey = (bn, r) => bn + '|' + (r.localId != null ? r.localId : r.name + '|' + r.startDate);
 const snoozes = () => { try { return JSON.parse(localStorage.getItem('arthik.snooze') || '{}'); } catch { return {}; } };
+const snoozeEnd = k => { const t = snoozes()[k]; return t > Date.now() ? t : 0; };
+const snoozeTxt = t => 'Snoozed until ' + new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const setSnooze = (keys, ms) => { try { const s = snoozes(), now = Date.now(); Object.keys(s).forEach(k => { if (s[k] < now) delete s[k]; }); keys.forEach(k => { s[k] = now + ms; }); localStorage.setItem('arthik.snooze', JSON.stringify(s)); } catch {} };
 const dueSeen = new Set();
-function dueRules(book) { const sn = snoozes(), now = Date.now(); return liveRules(book).filter(r => isDue(r, now) && !(sn[snoozeKey(book.name, r)] > now)).sort((a, b) => a.nextRunAt - b.nextRunAt); }
+function dueRules(book, ignoreSnooze) { const sn = snoozes(), now = Date.now(); return liveRules(book).filter(r => isDue(r, now) && (ignoreSnooze || !(sn[snoozeKey(book.name, r)] > now))).sort((a, b) => a.nextRunAt - b.nextRunAt); }
 function recordRule(rule, all) {  // posts one entry (or every missed one) and moves the rule on
   const bname = currentBook().name, expect = rule.nextRunAt; let count = 0;
   return mutateBook(b => { b.transactions = b.transactions || [];
@@ -2124,15 +2126,15 @@ function recordRule(rule, all) {  // posts one entry (or every missed one) and m
       r.nextRunAt = stepRule(r); count++; } while (all && count < 400 && isDue(r, now));
   }).then(() => count);
 }
-function showDue() {
+function showDue(ignoreSnooze, only) {
   const book = currentBook(); if (!book || book.bookType !== 'EXPENSE' || !canEdit()) return;
-  const list = dueRules(book); if (!list.length) { closeModal(); return; }
+  const list = dueRules(book, ignoreSnooze === true).filter(r => !only || sameRule(r, only)); if (!list.length) { closeModal(); return; }
   const acc = Object.fromEntries((book.accounts || []).map(a => [a.localId, a.name])), now = Date.now();
   const occ = r => { let n = 0, t = { ...r }; while (isDue(t, now) && n < 400) { n++; t.nextRunAt = stepRule(t); } return n; };
   const total = list.reduce((a, r) => a + occ(r), 0);
   sheetForm('Due now', api => {
     let sn = '1d'; const sel = h('select', { 'aria-label': 'Remind me again in', onchange: e => { sn = e.target.value; } }, SNOOZES.map(([v, l]) => h('option', { value: v, selected: v === sn }, l)));
-    const again = () => { route(); showDue(); };
+    const again = () => { route(); showDue(ignoreSnooze, only); };
     const rows = list.map(r => { const btn = h('button', { type: 'button', class: 'btn primary' }, 'Record');
       btn.onclick = () => { btn.disabled = true; btn.textContent = '…'; recordRule(r, false).then(() => { toast('Recorded ✓'); again(); }).catch(e => { api.fail(e.message + ' Nothing was changed.'); btn.disabled = false; btn.textContent = 'Record'; }); };
       const n = occ(r);
@@ -2156,7 +2158,8 @@ function pageRecurring() {
       return h('div', { class: 'item' + (ed ? ' clk' : '') + (r.isPaused ? ' paused' : ''), role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openRule(r) : null, onkeydown: ed ? e => { if (e.key === 'Enter') openRule(r); } : null },
         h('div', { class: 'irow' }, h('div', { class: 'iname' }, r.name, r.isPaused ? h('span', { class: 'ttag' }, 'Paused') : due ? h('span', { class: 'ttag down' }, 'Due') : null), h('div', { class: 'ival ' + ty.cls }, ty.sign + money(r.amount))),
         h('div', { class: 'isub' }, ty.label + ' · ' + ruleLabel(r) + (acc[r.accountLocalId] ? ' · ' + niceName(acc[r.accountLocalId]) : '')),
-        h('div', { class: 'iline' }, (r.isPaused ? 'Next would be ' : 'Next: ') + fmtDate(r.nextRunAt) + (r.endDate ? ' · ends ' + fmtDate(r.endDate) : ''))); }))
+        h('div', { class: 'iline' }, (r.isPaused ? 'Next would be ' : 'Next: ') + fmtDate(r.nextRunAt) + (r.endDate ? ' · ends ' + fmtDate(r.endDate) : '')),
+        ed && due && !r.isPaused && snoozeEnd(snoozeKey(book.name, r)) ? h('div', { class: 'iline snz' }, '⏰ ' + snoozeTxt(snoozeEnd(snoozeKey(book.name, r))) + ' ', h('button', { class: 'btn primary', type: 'button', onclick: e => { e.stopPropagation(); showDue(true, r); } }, 'Record now')) : null); }))
       : h('p', { class: 'empty' }, ed ? 'No recurring rules yet. Use “+ New rule”.' : 'No recurring rules yet.'));
 }
 function openRule(r) {
@@ -2215,12 +2218,12 @@ function dueGroups(book) {
 }
 const wDue = (book, ignoreSnooze) => { const sn = snoozes(), now = Date.now(); return allDue(book, now, S.data.rateHistory || []).filter(i => ignoreSnooze || !(sn[wKey(book.name, i)] > now)); };
 function wDueBanner(book) { const n = wDue(book, true).length; return n ? h('a', { class: 'banner', href: '#/recurring' }, h('b', null, n + ' repeating item' + (n > 1 ? 's are' : ' is') + ' due.'), ' Tap to review and record.') : null; }
-function showWealthDue(ignoreSnooze) {
+function showWealthDue(ignoreSnooze, only) {
   const book = currentBook(); if (!book || book.bookType !== 'WEALTH' || !canEdit()) return;
-  const list = wDue(book, ignoreSnooze === true); if (!list.length) { closeModal(); return; }
+  const list = wDue(book, ignoreSnooze === true).filter(i => !only || (i.type === only.type && i.id === only.id)); if (!list.length) { closeModal(); return; }
   sheetForm('Due now', api => {
     let sn = '1d'; const sel = h('select', { 'aria-label': 'Remind me again in', onchange: e => { sn = e.target.value; } }, SNOOZES.map(([v, l]) => h('option', { value: v, selected: v === sn }, l)));
-    const run = (btn, label, fn) => { btn.disabled = true; const old = btn.textContent; btn.textContent = '…'; fn().then(() => { toast(label); route(); showWealthDue(ignoreSnooze); }).catch(e => { api.fail(e.message + ' Nothing was changed.'); btn.disabled = false; btn.textContent = old; }); };
+    const run = (btn, label, fn) => { btn.disabled = true; const old = btn.textContent; btn.textContent = '…'; fn().then(() => { toast(label); route(); showWealthDue(ignoreSnooze, only); }).catch(e => { api.fail(e.message + ' Nothing was changed.'); btn.disabled = false; btn.textContent = old; }); };
     const rows = list.map(it => {
       const st = { amt: String(it.amount), nav: (it.ref.lastFetchedNav ?? it.ref.price) != null && (it.ref.lastFetchedNav ?? it.ref.price) !== 0 ? String(it.ref.lastFetchedNav ?? it.ref.price) : '', mode: 'TRANSFER', rate: String(it.rate ?? ''), months: String(it.tenure ?? ''), start: dstr(it.due) };
       const inp = (label, key, mode) => h('input', { type: 'text', inputmode: mode || 'decimal', value: st[key], 'aria-label': label + ' for ' + it.name, autocomplete: 'off', oninput: e => { st[key] = e.target.value.replace(/,/g, ''); } });
@@ -2261,7 +2264,8 @@ function pageWealthRecurring() {
     ed && dueN ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: () => showWealthDue(true) }, 'Review ' + dueN + ' due now') : null,
     items.length ? h('div', { class: 'list' }, items.map(it => h('div', { class: 'item' + (ed ? ' clk' : '') + (it.held ? ' paused' : ''), 'data-deco': it.arr === 'brokerHoldings' ? 'hold' : R_KEY[it.type] === 'liability' && isCard({ src: it.ref }) ? 'card' : R_KEY[it.type], role: ed ? 'button' : null, tabindex: ed ? 0 : null, onclick: ed ? () => openWealth(rKey(it), { src: it.ref }) : null },
       h('div', { class: 'irow' }, h('div', { class: 'iname' }, it.name, it.held ? h('span', { class: 'ttag' }, 'Held') : it.due ? h('span', { class: 'ttag down' }, 'Due') : null), h('div', { class: 'ival' }, money(it.amount))),
-      h('div', { class: 'isub' }, RTYPES[it.type]), h('div', { class: 'iline' }, (it.due ? 'Due since ' + fmtDate(it.due) : 'Next: ' + fmtDate(it.next)) + (it.pend > 1 ? ' · ' + it.pend + ' pending' : ''))))) :
+      h('div', { class: 'isub' }, RTYPES[it.type]), h('div', { class: 'iline' }, (it.due ? 'Due since ' + fmtDate(it.due) : 'Next: ' + fmtDate(it.next)) + (it.pend > 1 ? ' · ' + it.pend + ' pending' : '')),
+      ed && it.due && !it.held && snoozeEnd(wKey(book.name, it)) ? h('div', { class: 'iline snz' }, '⏰ ' + snoozeTxt(snoozeEnd(wKey(book.name, it))) + ' ', h('button', { class: 'btn primary', type: 'button', onclick: e => { e.stopPropagation(); showWealthDue(true, it); } }, 'Record now')) : null))) :
       h('p', { class: 'empty' }, 'Nothing repeats yet. Add a monthly amount to an EPF, APY, NPS, SIP, Kametti or RD, or add rented property.'));
 }
 

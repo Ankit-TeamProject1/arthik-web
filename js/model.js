@@ -88,7 +88,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   });
 
   live(book.npsAccounts).forEach(x => add('nps', { src: x, name: x.name, sub: [`Tier ${x.tier}`, x.pfm].filter(Boolean).join(' · '), value: x.currentValue,
-    lines: [`Value updated ${fmtDate(x.lastUpdatedAt)}`, ...(x.monthlyContribution ? [`Monthly ${money(x.monthlyContribution)}`] : [])], excluded: x.excludeFromNetWorth }));
+    lines: [...(x.totalContributed != null ? [`Contribution value ${money(x.totalContributed)}`] : []), `Current value ${money(x.currentValue)} · updated ${fmtDate(x.lastUpdatedAt)}`, ...(x.totalContributed > 0 ? [`${x.currentValue - x.totalContributed >= 0 ? 'Gain' : 'Loss'} ${money(Math.abs(x.currentValue - x.totalContributed))} (${((x.currentValue - x.totalContributed) / x.totalContributed * 100).toFixed(1)}%)`] : []), ...(x.monthlyContribution ? [`Monthly ${money(x.monthlyContribution)} (adds to contribution value)`] : [])], excluded: x.excludeFromNetWorth }));
 
   live(book.apyAccounts).forEach(x => add('apy', { src: x, name: x.name, sub: [x.bankName, `Pension slab ${money(x.pensionSlab)}`].filter(Boolean).join(' · '), value: x.totalContributedSoFar,
     lines: [`Monthly ${money(x.monthlyContribution)} · started ${fmtDate(x.startDate)}`], excluded: x.excludeFromNetWorth }));
