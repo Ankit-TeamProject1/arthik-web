@@ -333,14 +333,14 @@ function screenSetup(replacing) {
 
 // ---------- main app ----------
 const NAV_W = [
-  { id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Dues' }, { id: 'goals', label: 'Goals' },
+  { id: 'dashboard', label: 'Home' }, { id: 'goals', label: 'Goals' },
   { id: 'rent', label: 'Rent' }, { id: 'recurring', label: 'Recurring' }, { id: 'settings', label: 'Settings' },
 ];
 const NAV_E = [
   { id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'budgets', label: 'Budgets' }, { id: 'settings', label: 'Settings' },
 ];
 const NAV_J = [{ id: 'dashboard', label: 'Home' }, { id: 'items', label: 'My items' }, { id: 'locations', label: 'Places' }, { id: 'settings', label: 'Settings' }];
-const NAV_WM = [{ id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Dues' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
+const NAV_WM = [{ id: 'dashboard', label: 'Home' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const NAV_EM = [{ id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const view = { cache: null };
 let em = 0; // Expense dashboard month offset (0 = this month, -1 = last month...)
@@ -375,9 +375,9 @@ function route() {
   else if (isExp && page === 'categories') body = pageCategories();
   else if (isExp && page === 'trash') body = pageTrash();
   else if (isExp && page !== 'settings') body = pageExpenseDashboard();
-  else if (page === 'cat') body = pageCategory(arg);
+  else if (page === 'cat' && arg !== 'receivable') body = pageCategory(arg);
   else if (page === 'invest') body = pageInvest();
-  else if (page === 'liabilities' || page === 'cards') body = pageLiabilities();
+  else if (page === 'dues' || page === 'liabilities' || page === 'cards' || (page === 'cat' && arg === 'receivable')) body = pageDues();
   else if (page === 'goals') body = pageGoals();
   else if (page === 'rent') body = pageRent();
   else if (page === 'recurring') body = pageWealthRecurring();
@@ -385,11 +385,11 @@ function route() {
   else if (page === 'trash') body = pageTrash();
   else if (page === 'settings') body = pageSettings();
   else body = pageDashboard();
-  const active = isJ ? (page === 'piece' ? 'items' : page === 'trash' ? 'locations' : NAV_J.some(n => n.id === page) ? page : 'dashboard') : ['cat', 'invest'].includes(page) ? 'dashboard' : ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : page === 'cards' ? 'liabilities' : (NAV.find(n => n.id === page) ? page : 'dashboard');
+  const active = isJ ? (page === 'piece' ? 'items' : page === 'trash' ? 'locations' : NAV_J.some(n => n.id === page) ? page : 'dashboard') : ['cat', 'invest', 'dues', 'liabilities', 'cards'].includes(page) ? 'dashboard' :  ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : (NAV.find(n => n.id === page) ? page : 'dashboard');
   const dueN = !book || isJ ? 0 : isExp ? dueRules(book).length : wDue(book, true).length;
   const DG = !isExp && !isJ && book ? dueGroups(book) : { byCat: {}, byNav: {} };
   const mkNav = (list, act) => h('nav', { class: 'nav', 'aria-label': 'Main' }, list.map(n => h('a', { href: '#/' + n.id, class: n.id === act ? 'on' : '', 'aria-current': n.id === act ? 'page' : null }, h('span', { class: 'dot' }), n.label, n.id === 'recurring' && dueN ? h('span', { class: 'reddot', 'aria-label': dueN + ' due' }) : null, !isExp && n.id !== 'dashboard' && n.id !== 'recurring' && (n.id === 'more' ? DG.byNav.rent : DG.byNav[n.id]) ? h('span', { class: 'ordot', 'aria-label': 'something is due' }) : null)));
-  const mList = isJ ? NAV_J : isExp ? NAV_EM : NAV_WM, mActive = isJ ? active : mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest'].includes(page) ? 'dashboard' : 'more');
+  const mList = isJ ? NAV_J : isExp ? NAV_EM : NAV_WM, mActive = isJ ? active : mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest', 'dues', 'liabilities', 'cards'].includes(page) ? 'dashboard' : 'more');
   const nav = mkNav(mList, mActive), sideNav = mkNav(NAV, active);
   const brandRow = () => h('div', { class: 'brand sm' }, h('img', { class: 'logo', src: 'icons/logo.png', alt: '', width: 40, height: 40 }), h('div', { class: 'brandname' }, 'Arthik'));
   const side = h('aside', { class: 'side' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker()), sideNav);
@@ -551,7 +551,13 @@ function pageDashboard() {
     h('div', { class: 't3-bar' }, h('span', { style: { width: Math.min(100, Math.max(0, share)) + '%', background: color } })),
     h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, share.toFixed(0) + '% of total'), gain !== null ? h('span', { class: 'badge ' + (gain >= 0 ? 'up' : 'down') }, pct(gain)) : (hasEx ? h('span', { class: 'excl' }, 'Some excluded') : null)));
   const DUE = dueGroups(book);
-  const tiles = mergedCats(c).filter(x => x.items.length).map(x => {
+  const duesTile = x => { const lia = c.liabilities.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0), recv = x.items.filter(i => !i.excluded).reduce((a, i) => a + (+i.value || 0), 0), dn = DUE.byCat.dues;
+    return h('a', { class: 'tile3d', href: '#/dues', style: { '--acc': x.color } },
+      h('div', { class: 't3-top' }, h('span', { class: 'chip round', style: { background: x.color } }, 'DU'), h('img', { class: 't3-ill', src: 'icons/ill/recv.svg', alt: '', width: 56, height: 56 })),
+      h('div', { class: 'tname' }, 'Dues', dn ? h('span', { class: 'ttag warn' }, dn + ' due') : null),
+      h('div', { class: 't3-split' }, h('span', null, 'Owed to me ', h('b', null, money(recv)))), h('div', { class: 't3-split' }, h('span', null, 'I owe ', h('b', null, money(lia)))),
+      h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, 'Loans, cards, money lent'))); };
+  const tiles = mergedCats(c).filter(x => x.items.length || x.key === 'receivable' || (x.key === 'receivable' && c.liabilities.length)).map(x => { if (x.key === 'receivable') return duesTile(x);
     const gain = x.cost > 0 && ['invest'].includes(x.key) ? (x.total - x.cost) / x.cost * 100 : null;
     const exc = x.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
     return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)], DUE.byCat[x.key], x.key === 'insurance' && (c.insurance.life || c.insurance.health) ? [mask(money(c.insurance.life)), mask(money(c.insurance.health)), c.insurance.ci ? mask(money(c.insurance.ci)) : '', c.insurance.ad ? mask(money(c.insurance.ad)) : ''] : null);
@@ -580,9 +586,9 @@ const ADD_LIST = [['fd', 'Fixed deposit / NSC'], ['rd', 'Recurring deposit'], ['
   ['kametti', 'Kametti / committee'], ['liability', 'Money I owe (one payment)'], ['loan', 'Bank loan with EMIs'], ['card', 'Credit card'], ['rent', 'Rented property'], ['goal', 'Goal']];
 function wealthFab(page, arg) {   // the round + on Wealth screens: adds the kind you are looking at, else asks what to add
   if (page === 'cat' && arg === 'cash') return openCash();
-  if (page === 'cat' && WSPEC[arg]) return openWealth(arg, null);
+  if (page === 'cat' && arg !== 'receivable' && WSPEC[arg]) return openWealth(arg, null);
   if (page === 'invest') return openWealth('hold', null);
-  if (page === 'liabilities') return openAddLiability();
+  if (page === 'dues' || page === 'liabilities' || page === 'cards' || (page === 'cat' && arg === 'receivable')) return duesAdd();
   if (page === 'goals') return openWealth('goal', null);
   if (page === 'rent') return openWealth('rent', null);
   openAddAnything();
@@ -967,23 +973,24 @@ function openAddLiability() {
       h('button', { type: 'button', class: 'btn big', onclick: () => { api.close(); openWealth('liability', null, { liabilityType: 'PERSONAL_LOAN' }); } }, 'Other money I owe')),
     h('p', { class: 'small' }, 'A bank loan gets a full EMI schedule you can tick off. A credit card tracks the bill and its pay-by date. Other money is a single amount you owe, with an optional pay-by date or your own EMI.')));
 }
-function pageLiabilities() {
-  const c = computed(), all = c.liabilities, list = all.filter(l => !liabKind || liabKindOf(l) === liabKind), total = all.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0);
-  const rc = (c.byKey.receivable && c.byKey.receivable.items) || [], recTotal = rc.filter(r => !r.excluded).reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
-  const kinds = [['LOAN', 'Loans'], ['CARD', 'Credit cards'], ['OTHER', 'Other dues']].map(([k, l]) => [k, l, all.filter(x => liabKindOf(x) === k).length]).filter(x => x[2]);
-  if (liabKind && !kinds.some(x => x[0] === liabKind)) liabKind = '';
-  const tab = (label, on, fn, n) => h('button', { type: 'button', class: 'chip2' + (on ? ' on' : ''), onclick: () => { fn(); route(); } }, label, h('span', { class: 'cnt' }, ' ' + n));
-  return h('div', null, bookHeader('Dues', 'What I owe and what is owed to me'),
+let duesTab = 'owed';
+function duesAdd() { if (duesTab === 'owed') return openWealth('receivable', null); if (duesTab === 'loan') return openWealth('loan', null); if (duesTab === 'card') return openWealth('card', null); return openWealth('liability', null, { liabilityType: 'PERSONAL_LOAN' }); }
+function pageDues() {
+  const c = computed(), all = c.liabilities, rc = (c.byKey.receivable && c.byKey.receivable.items) || [];
+  const total = all.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0), recTotal = rc.filter(r => !r.excluded).reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
+  const tabs = [['owed', 'Owed to me', rc, 'recv'], ['loan', 'I owe · Bank & EMI', all.filter(l => liabKindOf(l) === 'LOAN'), 'loan'], ['card', 'I owe · Credit cards', all.filter(l => liabKindOf(l) === 'CARD'), 'card'], ['other', 'I owe · Others', all.filter(l => liabKindOf(l) === 'OTHER'), 'other']];
+  if (!tabs.some(t => t[0] === duesTab)) duesTab = 'owed';
+  const cur = tabs.find(t => t[0] === duesTab), list = cur[2], sum = list.filter(x => !x.excluded).reduce((a, x) => a + (+x.value || 0), 0);
+  const addLabel = { owed: '+ Add money lent', loan: '+ Add bank loan', card: '+ Add credit card', other: '+ Add what I owe' }[duesTab];
+  const tab = ([k, l, items]) => h('button', { type: 'button', class: 'chip2' + (k === duesTab ? ' on' : ''), onclick: () => { duesTab = k; route(); } }, l, h('span', { class: 'cnt' }, ' ' + items.length));
+  return h('div', null, backLink('#/dashboard', 'Home'), bookHeader('Dues', 'What is owed to me and what I owe'),
     h('section', { class: 'duesnet' }, h('div', { class: 'lbl' }, net >= 0 ? 'Net position · you are owed more' : 'Net position · you owe more'), h('div', { class: 'big2' }, (net < 0 ? '−' : '') + money(Math.abs(net))),
-      h('div', { class: 'hsub' }, h('span', null, 'I owe ', h('b', null, money(total))), h('span', null, 'Owed to me ', h('b', null, money(recTotal))))),
-    h('h3', { class: 'dsec' }, 'I owe'),
-    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: openAddLiability }, '+ Add what I owe')) : null,
-    kinds.length > 1 ? h('div', { class: 'tabrow', role: 'tablist', 'aria-label': 'Type' }, tab('All', !liabKind, () => { liabKind = ''; }, all.length), kinds.map(([k, l, n]) => tab(l, liabKind === k, () => { liabKind = k; }, n))) : null,
+      h('div', { class: 'hsub' }, h('span', null, 'Owed to me ', h('b', null, money(recTotal))), h('span', null, 'I owe ', h('b', null, money(total))))),
+    h('div', { class: 'tabrow', role: 'tablist', 'aria-label': 'Dues' }, tabs.map(tab)),
+    h('section', null, h('div', { class: 'lbl' }, cur[1] + ' · total'), h('div', { class: 'big2' }, money(sum))),
+    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: duesAdd }, addLabel)) : null,
     list.length > 1 ? sortBar() : null,
-    list.length ? h('div', { class: 'list' }, sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, 'Nothing owed.'),
-    h('h3', { class: 'dsec' }, 'Owed to me'),
-    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: () => openWealth('receivable', null) }, '+ Add money lent')) : null,
-    rc.length ? h('div', { class: 'list' }, rc.map(r => itemCard(r, 'receivable'))) : h('p', { class: 'empty' }, 'Nobody owes you.'));
+    list.length ? h('div', { class: 'list' }, duesTab === 'owed' ? rc.map(r => itemCard(r, 'receivable')) : sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, duesTab === 'owed' ? 'Nobody owes you.' : 'Nothing here.'));
 }
 
 function pageGoals() {
@@ -2283,8 +2290,8 @@ const wKey = (bn, it) => bn + '|W|' + it.type + '|' + it.id;
 function dueGroups(book) {
   const byCat = {}, byNav = {}; if (!book || book.bookType !== 'WEALTH') return { byCat, byNav };
   wDue(book, true).forEach(i => { let k = rKey(i); if (!k) return; if (['mf', 'demat', 'hold'].includes(k)) k = 'invest';
-    byCat[k] = (byCat[k] || 0) + 1;
-    const nv = k === 'rent' ? 'rent' : ['liability', 'loan', 'card'].includes(k) ? 'liabilities' : 'dashboard'; byNav[nv] = (byNav[nv] || 0) + 1; });
+    byCat[k] = (byCat[k] || 0) + 1; if (['receivable', 'liability', 'loan', 'card'].includes(k)) byCat.dues = (byCat.dues || 0) + 1;
+    const nv = k === 'rent' ? 'rent' : 'dashboard'; byNav[nv] = (byNav[nv] || 0) + 1; });
   return { byCat, byNav };
 }
 const wDue = (book, ignoreSnooze) => { const sn = snoozes(), now = Date.now(); return allDue(book, now, S.data.rateHistory || []).filter(i => ignoreSnooze || !(sn[wKey(book.name, i)] > now)); };
