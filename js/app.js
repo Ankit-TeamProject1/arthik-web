@@ -551,7 +551,7 @@ function pageDashboard() {
     h('div', { class: 't3-bar' }, h('span', { style: { width: Math.min(100, Math.max(0, share)) + '%', background: color } })),
     h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, share.toFixed(0) + '% of total'), gain !== null ? h('span', { class: 'badge ' + (gain >= 0 ? 'up' : 'down') }, pct(gain)) : (hasEx ? h('span', { class: 'excl' }, 'Some excluded') : null)));
   const DUE = dueGroups(book);
-  const duesTile = x => { const lia = c.liabilities.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0), recv = x.items.filter(i => !i.excluded).reduce((a, i) => a + (+i.value || 0), 0), dn = DUE.byCat.dues;
+  const duesTile = x => { const lia = c.liabilities.reduce((a, l) => a + (+l.value || 0), 0), recv = x.items.reduce((a, i) => a + (+i.value || 0), 0), dn = DUE.byCat.dues;
     return h('a', { class: 'tile3d', href: '#/dues', style: { '--acc': x.color } },
       h('div', { class: 't3-top' }, h('span', { class: 'chip round', style: { background: x.color } }, 'DU'), h('img', { class: 't3-ill', src: 'icons/ill/recv.svg', alt: '', width: 56, height: 56 })),
       h('div', { class: 'tname' }, 'Dues', dn ? h('span', { class: 'ttag warn' }, dn + ' due') : null),
@@ -977,10 +977,10 @@ let duesTab = 'owed';
 function duesAdd() { if (duesTab === 'owed') return openWealth('receivable', null); if (duesTab === 'loan') return openWealth('loan', null); if (duesTab === 'card') return openWealth('card', null); return openWealth('liability', null, { liabilityType: 'PERSONAL_LOAN' }); }
 function pageDues() {
   const c = computed(), all = c.liabilities, rc = (c.byKey.receivable && c.byKey.receivable.items) || [];
-  const total = all.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0), recTotal = rc.filter(r => !r.excluded).reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
+  const total = all.reduce((a, l) => a + (+l.value || 0), 0), recTotal = rc.reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
   const tabs = [['owed', 'Owed to me', rc, 'recv'], ['loan', 'I owe · Bank & EMI', all.filter(l => liabKindOf(l) === 'LOAN'), 'loan'], ['card', 'I owe · Credit cards', all.filter(l => liabKindOf(l) === 'CARD'), 'card'], ['other', 'I owe · Others', all.filter(l => liabKindOf(l) === 'OTHER'), 'other']];
   if (!tabs.some(t => t[0] === duesTab)) duesTab = 'owed';
-  const cur = tabs.find(t => t[0] === duesTab), list = cur[2], sum = list.filter(x => !x.excluded).reduce((a, x) => a + (+x.value || 0), 0);
+  const cur = tabs.find(t => t[0] === duesTab), list = cur[2], sum = list.reduce((a, x) => a + (+x.value || 0), 0);
   const addLabel = { owed: '+ Add money lent', loan: '+ Add bank loan', card: '+ Add credit card', other: '+ Add what I owe' }[duesTab];
   const tab = ([k, l, items]) => h('button', { type: 'button', class: 'chip2' + (k === duesTab ? ' on' : ''), onclick: () => { duesTab = k; route(); } }, l, h('span', { class: 'cnt' }, ' ' + items.length));
   return h('div', null, backLink('#/dashboard', 'Home'), bookHeader('Dues', 'What is owed to me and what I owe'),
