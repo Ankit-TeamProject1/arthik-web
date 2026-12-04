@@ -105,7 +105,8 @@ export function eventItems(book, now = Date.now(), rateHistory = []) {
       const y = new Date(credit).getFullYear();
       add({ type: 'EPF_INT', arr: 'epfAccounts', ref: a, id: a.name, name: a.name + ' · EPF interest FY ' + (y - 1) + '-' + String(y).slice(2), amount: Math.round(interest * 100) / 100, due: credit, next: credit, pend: 1 }); break; } });
   L(book.liabilities).forEach(l => { if (!(l.emiAmount === 0 && l.tenureMonths === 0 && l.interestRate === 0) || !l.dueDate || !(l.outstandingBalance > 0 || l.repeatsMonthly) || l.dueDate > now + 3 * DAY) return;
-    add({ type: 'LIAB', arr: 'liabilities', ref: l, id: l.name, name: l.name, amount: l.outstandingBalance, due: l.dueDate, next: l.dueDate, pend: 1 }); });
+    const inst = l.monthlyInstallment > 0 && l.outstandingBalance > 0 ? Math.round(Math.min(l.monthlyInstallment, l.outstandingBalance) * 100) / 100 : null;   // instalment plan: pay part, balance goes down, date moves a month
+    add({ type: 'LIAB', arr: 'liabilities', ref: l, id: l.name, name: l.name + (inst ? ' · instalment' : ''), amount: inst || l.outstandingBalance, inst: !!inst, due: l.dueDate, next: l.dueDate, pend: 1 }); });
   L(book.insurancePolicies).forEach(p => { if ((p.policyStatus && p.policyStatus !== 'ACTIVE') || !p.nextDueDate || p.nextDueDate > now + 7 * DAY || (p.premiumEndDate && p.nextDueDate > p.premiumEndDate + DAY)) return;
     add({ type: 'INS', arr: 'insurancePolicies', ref: p, id: p.policyName, name: p.policyName, amount: p.premiumAmount, due: p.nextDueDate, next: p.nextDueDate, pend: 1 }); });
   L(book.insurancePolicies).forEach(p => { if (p.payBasis !== 'GUARANTEED' || p.policyStatus === 'LAPSED') return; const n = (p.payouts || []).filter(o => !o.received && o.date).sort((a, b) => a.date - b.date)[0]; if (!n || n.date > now + 7 * DAY) return;
@@ -124,7 +125,7 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
   const fresh = [...recurringItems(mini, now), ...eventItems(mini, now, rh)].find(x => x.type === it.type && x.id === it.id);
   if (!fresh || fresh.due !== it.due) throw new Error('This one was already recorded on another device.');
   const money = v => Math.round(Number(v) * 100) / 100, amt = money(opts.amount);
-  if (it.type !== 'LIAB' && it.type !== 'INS' && !(amt > 0)) throw new Error('Enter an amount above zero.');
+  if ((it.type !== 'LIAB' || it.inst) && it.type !== 'INS' && !(amt > 0)) throw new Error('Enter an amount above zero.');
   const due = it.due;
   if (it.type === 'RD') (rec.installments = rec.installments || []).push({ amount: amt, installmentDate: due });
   else if (it.type === 'INSPAY') { const o = (rec.payouts || []).find(x => !x.received && x.date === due); if (!o) throw new Error('This payout was already recorded on another device.'); o.amount = amt; o.received = true; o.receivedOn = opts.receivedDate || now; }
@@ -147,7 +148,9 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
     rec.nextDueDate = rec.currentAmount > 0 ? addM(due, 1) : null; rec.lastUpdatedAt = now; }
   else if (it.type === 'EPF_INT') (rec.contributions = rec.contributions || []).push({ amount: amt, contributionDate: due, tileType: 'INTEREST', isTransfer: false });
   else if (it.type === 'PPF') (rec.deposits = rec.deposits || []).push({ amount: amt, depositDate: due, type: 'INTEREST', note: 'Interest credited' });
-  else if (it.type === 'LIAB') { rec.outstandingBalance = 0; const left = rec.repeatsMonthly && rec.repeatMonthsLeft > 0 ? rec.repeatMonthsLeft - 1 : null;
+  else if (it.type === 'LIAB' && rec.monthlyInstallment > 0 && rec.outstandingBalance > 0) { const paid = Math.min(amt, rec.outstandingBalance); rec.outstandingBalance = money(rec.outstandingBalance - paid);
+    (rec.payments = rec.payments || []).push({ amount: paid, date: opts.receivedDate || due }); rec.dueDate = rec.outstandingBalance > 0 ? addM(due, 1) : null; }
+  else if (it.type === 'LIAB') { (rec.payments = rec.payments || []).push({ amount: money(rec.outstandingBalance || 0), date: opts.receivedDate || due }); rec.outstandingBalance = 0; const left = rec.repeatsMonthly && rec.repeatMonthsLeft > 0 ? rec.repeatMonthsLeft - 1 : null;
     if (rec.repeatsMonthly && rec.repeatMonthsLeft > 0 && left <= 0) { rec.repeatsMonthly = false; rec.repeatMonthsLeft = null; rec.dueDate = null; }
     else { rec.dueDate = rec.repeatsMonthly ? addM(due, 1) : null; if (rec.repeatsMonthly) rec.repeatMonthsLeft = left; } }
   else if (it.type === 'INS') { const step = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[rec.premiumFrequency] || 12; const d = new Date(due); const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + step); d.setDate(Math.min(day, dim(d.getFullYear(), d.getMonth()))); rec.nextDueDate = rec.premiumEndDate && d.getTime() > rec.premiumEndDate + DAY ? null : d.getTime(); }
@@ -158,9 +161,10 @@ export function confirmInBook(book, it, opts, now = Date.now(), data = null) {
     rec.autoRenewMode = 'DISABLED'; rec.isArchived = true; rec.renewed = true; book[it.arr].push(copy); }
 }
 /** Types that can be skipped for a month. Nothing is recorded; the next month is offered instead. */
-export const SKIPPABLE = new Set(['RD', 'EPF_EE', 'EPF_PEN', 'APY', 'NPS', 'SIP', 'KAMETTI', 'RENT', 'RECV']);
+export const SKIPPABLE = new Set(['RD', 'EPF_EE', 'EPF_PEN', 'APY', 'NPS', 'SIP', 'KAMETTI', 'RENT', 'RECV', 'LIAB']);
 export function skipOccurrence(book, it, now = Date.now()) {
   if (it.type === 'RECV') return skipInBook(book, it);
+  if (it.type === 'LIAB') { const l = (book.liabilities || []).find(x => x.name === it.id && !x.isArchived); if (!l || !(l.monthlyInstallment > 0) || !l.dueDate) throw new Error('Only an instalment plan can be skipped.'); if (l.dueDate !== it.due) throw new Error('This one was already recorded or skipped on another device.'); l.dueDate = addM(l.dueDate, 1); return; }
   if (!SKIPPABLE.has(it.type)) throw new Error('This kind of item cannot be skipped.');
   const idKey = ID_KEY[it.arr] || 'name';
   const rec = (book[it.arr] || []).find(x => (it.arr === 'brokerHoldings' ? x.name + '|' + (x.broker || '') === it.id : x[idKey] === it.id) && !x.isArchived); if (!rec) throw new Error('“' + it.id + '” was removed on another device.');
@@ -195,7 +199,7 @@ export function calendarEvents(book, now = Date.now(), rh = []) {
   (book.recurringDeposits || []).filter(x => !x.isArchived && rd.maturityDate(x) > now).forEach(x => out.push({ key: 'RDM' + x.name, verb: 'RD matures:', name: x.name, amount: rd.maturityValue(x), date: rd.maturityDate(x) }));
   (book.insurancePolicies || []).filter(p => !p.isArchived && (!p.policyStatus || p.policyStatus === 'ACTIVE') && p.nextDueDate && p.nextDueDate > now + 7 * DAY && !(p.premiumEndDate && p.nextDueDate > p.premiumEndDate + DAY)).forEach(p => out.push({ key: 'INSN' + p.policyName, verb: 'Premium due:', name: p.policyName, amount: p.premiumAmount, date: p.nextDueDate, rrule: 'FREQ=MONTHLY;INTERVAL=' + ({ MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[p.premiumFrequency] || 12) + ';COUNT=' + ({ MONTHLY: 24, QUARTERLY: 8, ANNUALLY: 5 }[p.premiumFrequency] || 5) }));
   (book.insurancePolicies || []).filter(p => !p.isArchived && p.policyStatus !== 'LAPSED' && p.payBasis === 'GUARANTEED').forEach(p => (p.payouts || []).filter(o => !o.received && o.date > now + 7 * DAY).forEach(o => out.push({ key: 'INSP' + p.policyName + o.date, verb: 'Insurance payout:', name: p.policyName, amount: o.amount, date: o.date })));
-  (book.liabilities || []).filter(l => !l.isArchived && l.dueDate && l.dueDate > now + 3 * DAY && (l.outstandingBalance > 0 || l.repeatsMonthly)).forEach(l => out.push({ key: 'LIABN' + l.name, verb: 'Pay', name: l.name, amount: l.outstandingBalance, date: l.dueDate, rrule: l.repeatsMonthly ? 'FREQ=MONTHLY;COUNT=12' : undefined }));
+  (book.liabilities || []).filter(l => !l.isArchived && l.dueDate && l.dueDate > now + 3 * DAY && (l.outstandingBalance > 0 || l.repeatsMonthly)).forEach(l => out.push({ key: 'LIABN' + l.name, verb: 'Pay', name: l.name, amount: l.monthlyInstallment > 0 ? Math.min(l.monthlyInstallment, l.outstandingBalance) : l.outstandingBalance, date: l.dueDate, rrule: l.monthlyInstallment > 0 ? 'FREQ=MONTHLY;COUNT=' + Math.max(1, Math.ceil(l.outstandingBalance / l.monthlyInstallment)) : l.repeatsMonthly ? 'FREQ=MONTHLY;COUNT=12' : undefined }));
   (book.loans || []).filter(l => !l.isArchived).forEach(l => { const un = (l.payments || []).filter(p => !p.isPaid && !p.isPrepayment).sort((a, b) => a.installmentNumber - b.installmentNumber); if (un.length) out.push({ key: 'LOAN' + l.name, verb: 'EMI:', name: l.name, amount: un[0].emiAmount, date: nxt(un[0].dueDate), rrule: 'FREQ=MONTHLY;COUNT=' + un.length }); });
   return out.sort((a, b) => a.date - b.date);
 }

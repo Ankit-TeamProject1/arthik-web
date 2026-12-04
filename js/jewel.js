@@ -33,13 +33,43 @@ export function makeJewel(X) {
   const pth = (b, id, thumb) => X.photoRoot(b) + '/' + id + (thumb ? '.t' : '') + '.enc';
 
   // ---------- photos: compress in the browser, encrypt, store as separate files ----------
-  async function compress(file, edge, kb) {
+  async function compress(file, edge, kb, crop) {
     const url = URL.createObjectURL(file), im = new Image(); im.src = url;
     try { await im.decode(); } catch { await new Promise((res, rej) => { if (im.complete && im.naturalWidth) return res(); im.onload = res; im.onerror = () => rej(new Error('That file is not a picture this browser can read. Try another photo.')); }); }
-    const draw = (e, q) => { const s = Math.min(1, e / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth * s)); c.height = Math.max(1, Math.round(im.naturalHeight * s)); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); return new Promise(r => c.toBlob(r, 'image/jpeg', q)); };
+    const cr = crop || { x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight };
+    const draw = (e, q) => { const s = Math.min(1, e / Math.max(cr.w, cr.h)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(cr.w * s)); c.height = Math.max(1, Math.round(cr.h * s)); c.getContext('2d').drawImage(im, cr.x, cr.y, cr.w, cr.h, 0, 0, c.width, c.height); return new Promise(r => c.toBlob(r, 'image/jpeg', q)); };
     let e = edge, q = 0.85, b = await draw(e, q), n = 0;
     while (b && b.size > kb * 1024 && n < 14) { if (q > 0.5) q -= 0.07; else e = Math.round(e * 0.85); b = await draw(e, q); n++; }
     URL.revokeObjectURL(url); if (!b) throw new Error('Could not prepare the photo.'); return b;
+  }
+  /** Crop screen: drag the box or its corners; presets for the shape. Resolves { x, y, w, h } in the photo's own pixels, or null if cancelled. */
+  function cropDialog(file) {
+    return new Promise(resolve => {
+      const url = URL.createObjectURL(file), im = new Image(); let W = 0, H = 0, r = { x: 0, y: 0, w: 0, h: 0 }, ratio = null, drag = null; const MIN = 40;
+      const stage = h('div', { class: 'cstage' }), box = h('div', { class: 'cbox' }), done = v => { URL.revokeObjectURL(url); ov.remove(); resolve(v); };
+      const hs = ['nw', 'ne', 'sw', 'se'].map(k => h('div', { class: 'chand ' + k, 'data-k': k }));
+      box.append(...hs);
+      const paint = () => { box.style.left = r.x + 'px'; box.style.top = r.y + 'px'; box.style.width = r.w + 'px'; box.style.height = r.h + 'px'; };
+      const preset = (rt) => { ratio = rt; if (!rt) { r = { x: 0, y: 0, w: W, h: H }; } else { let w = W * 0.9, hh = w / rt; if (hh > H * 0.9) { hh = H * 0.9; w = hh * rt; } r = { x: (W - w) / 2, y: (H - hh) / 2, w, h: hh }; } paint(); chips.forEach(([c, v]) => c.classList.toggle('on', v === rt)); };
+      const defs = [['Whole photo', null], ['Square', 1], ['4 : 3', 4 / 3], ['3 : 4', 3 / 4]], chips = defs.map(([l, v]) => [h('button', { type: 'button', class: 'chip2', onclick: () => preset(v) }, l), v]);
+      const pt = e => { const b = stage.getBoundingClientRect(); return { x: Math.max(0, Math.min(W, e.clientX - b.left)), y: Math.max(0, Math.min(H, e.clientY - b.top)) }; };
+      stage.addEventListener('pointerdown', e => { const k = e.target.dataset && e.target.dataset.k; if (!k && !box.contains(e.target)) return; e.preventDefault(); stage.setPointerCapture(e.pointerId); const q = pt(e); drag = { k: k || 'move', q, r: { ...r } }; });
+      stage.addEventListener('pointermove', e => { if (!drag) return; e.preventDefault(); const q = pt(e);
+        if (drag.k === 'move') { r.x = Math.max(0, Math.min(W - r.w, drag.r.x + q.x - drag.q.x)); r.y = Math.max(0, Math.min(H - r.h, drag.r.y + q.y - drag.q.y)); }
+        else { const sx = drag.k.includes('w') ? -1 : 1, sy = drag.k.includes('n') ? -1 : 1, ax = sx > 0 ? drag.r.x : drag.r.x + drag.r.w, ay = sy > 0 ? drag.r.y : drag.r.y + drag.r.h;
+          let w = Math.max(MIN, sx > 0 ? q.x - ax : ax - q.x), hh = Math.max(MIN, sy > 0 ? q.y - ay : ay - q.y); const mw = sx > 0 ? W - ax : ax, mh = sy > 0 ? H - ay : ay;
+          if (ratio) hh = w / ratio; if (w > mw) { w = mw; if (ratio) hh = w / ratio; } if (hh > mh) { hh = mh; if (ratio) w = hh * ratio; }
+          r = { x: sx > 0 ? ax : ax - w, y: sy > 0 ? ay : ay - hh, w, h: hh }; }
+        paint(); });
+      const end = () => { drag = null; }; stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
+      const use = h('button', { type: 'button', class: 'btn primary' }, 'Use this crop'), no = h('button', { type: 'button', class: 'btn ghost' }, 'Cancel');
+      use.onclick = () => { const k = im.naturalWidth / W; const whole = r.w >= W - 1 && r.h >= H - 1; done(whole ? { x: 0, y: 0, w: im.naturalWidth, h: im.naturalHeight } : { x: Math.round(r.x * k), y: Math.round(r.y * k), w: Math.max(1, Math.round(r.w * k)), h: Math.max(1, Math.round(r.h * k)) }); };
+      no.onclick = () => done(null);
+      const ov = h('div', { class: 'overlay jcropov' }, h('div', { class: 'jcrop' }, h('h3', null, 'Crop photo'), h('p', { class: 'small' }, 'Drag the box to move it, drag a corner to resize.'), stage, h('div', { class: 'tabrow' }, chips.map(c => c[0])), h('div', { class: 'actions' }, use, no)));
+      document.body.append(ov);
+      im.onload = () => { const im2 = h('img', { class: 'cimg', alt: 'Photo to crop', src: url, draggable: 'false' }); stage.append(im2, box); im2.onload = null; requestAnimationFrame(() => { W = im2.clientWidth; H = im2.clientHeight; preset(null); }); };
+      im.onerror = () => done(null); im.src = url;
+    });
   }
   async function putPhoto(b, id, blobs) {
     const put = async (blob, thumb) => X.pc().upload(await sealBytes(new Uint8Array(await blob.arrayBuffer()), b.photoKey), null, pth(b, id, thumb));
@@ -65,13 +95,15 @@ export function makeJewel(X) {
   function photoField(b, existingId, required) {
     const st = { blobs: null, id: existingId || null, removed: false, busy: false };
     const prev = h('div', { class: 'pprev' }), msg = h('div', { class: 'small' });
-    const show = () => prev.replaceChildren(st.blobs ? h('img', { class: 'jimg', alt: '', src: URL.createObjectURL(st.blobs.thumb) }) : (st.id && !st.removed) ? img(b, st.id, true) : h('div', { class: 'small' }, required ? 'No photo yet' : 'No photo (optional)'));
+    const show = () => { if (typeof cropBtn !== 'undefined') cropBtn.style.display = st.file && st.blobs ? '' : 'none'; return prev.replaceChildren(st.blobs ? h('img', { class: 'jimg', alt: '', src: URL.createObjectURL(st.blobs.thumb) }) : (st.id && !st.removed) ? img(b, st.id, true) : h('div', { class: 'small' }, required ? 'No photo yet' : 'No photo (optional)')); };
     const pick = cap => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.style.cssText = 'position:fixed;left:-9999px;opacity:0'; if (cap) i.setAttribute('capture', 'environment'); document.body.append(i);
-      i.onchange = async () => { const f = i.files && i.files[0]; i.remove(); if (!f) return; st.busy = true; msg.textContent = 'Preparing photo…';
-        try { const full = await compress(f, 1600, 240), thumb = await compress(f, 360, 40); st.blobs = { full, thumb }; st.removed = false; msg.textContent = 'Ready · ' + Math.round(full.size / 1024) + ' KB'; } catch (e) { msg.textContent = e.message; }
-        st.busy = false; show(); };
+      i.onchange = async () => { const f = i.files && i.files[0]; i.remove(); if (!f) return; await prepare(f); };
       i.click(); };
-    const el = h('div', { class: 'pfield' }, prev, h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => pick(true) }, 'Take photo'), h('button', { class: 'btn', type: 'button', onclick: () => pick(false) }, 'Choose from gallery'),
+    const prepare = async f => { const crop = await cropDialog(f); if (!crop) { msg.textContent = 'Cancelled, nothing changed.'; return; } st.busy = true; msg.textContent = 'Preparing photo…';
+      try { const full = await compress(f, 1600, 240, crop), thumb = await compress(f, 360, 40, crop); st.blobs = { full, thumb }; st.file = f; st.removed = false; msg.textContent = 'Ready · ' + Math.round(full.size / 1024) + ' KB'; } catch (e) { msg.textContent = e.message; }
+      st.busy = false; show(); };
+    const cropBtn = h('button', { class: 'btn', type: 'button', style: { display: 'none' }, onclick: () => st.file && prepare(st.file) }, 'Crop again');
+    const el = h('div', { class: 'pfield' }, prev, h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => pick(true) }, 'Take photo'), h('button', { class: 'btn', type: 'button', onclick: () => pick(false) }, 'Choose from gallery'), cropBtn,
       !required ? h('button', { class: 'link', type: 'button', onclick: () => { st.blobs = null; st.removed = true; msg.textContent = ''; show(); } }, 'Remove') : null), msg);
     show(); return { el, st, has: () => !!(st.blobs || (st.id && !st.removed)) };
   }

@@ -152,7 +152,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
 
   live(book.manualAssets).forEach(x => add('asset', { src: x, name: x.name, sub: assetLabel(x.assetType), value: x.currentValue, lines: [`Updated ${fmtDate(x.lastUpdatedByUserAt)}`], excluded: x.excludeFromNetWorth }));
   live(book.bankBalances).forEach(x => add('bank', { src: x, name: x.bankName, sub: x.accountDetails, value: x.currentBalance, lines: [], excluded: x.excludeFromNetWorth }));
-  live(book.wealthReceivables).forEach(x => add('receivable', { src: x, name: x.personName, sub: x.note, value: x.currentAmount, lines: [`Updated ${fmtDate(x.lastUpdatedAt)}`], excluded: x.excludeFromNetWorth }));
+  live(book.wealthReceivables).forEach(x => add('receivable', { src: x, name: x.personName, sub: x.note, value: x.currentAmount, lines: [...(x.originalAmount > 0 ? [`Lent ${money(x.originalAmount)}`] : []), ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.nextDueDate ? ' · next ' + fmtDate(x.nextDueDate) : ''}`] : []), `Updated ${fmtDate(x.lastUpdatedAt)}`, ...payLines(x.repayments, 'Repayments received')], excluded: x.excludeFromNetWorth }));
   live(book.kamettiAccounts).forEach(x => {
     const bal = sum(x.entries || [], e => e.amount);
     add('kametti', { src: x, name: x.name, sub: `${money(x.monthlyAmount)}/month · ${x.totalMonths} months`, value: bal, lines: [`${(x.entries || []).length} entries`], excluded: x.excludeFromNetWorth });
@@ -162,7 +162,8 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   // Liabilities (manual) + loans (scheduled)
   const liabilities = [];
   live(book.liabilities).forEach(x => liabilities.push({ key: 'liability', src: x, kind: 'Liability', name: x.name, sub: liabLabel(x.liabilityType), value: x.outstandingBalance,
-    lines: x.emiAmount > 0 ? [`EMI ${money(x.emiAmount)}/month · ${x.interestRate}%`] : [x.dueDate ? `Pay by ${fmtDate(x.dueDate)} · no interest` : 'One payment · no interest'], excluded: !!x.excludeFromNetWorth }));
+    lines: [...(x.emiAmount > 0 ? [`EMI ${money(x.emiAmount)}/month · ${x.interestRate}%`] : [x.originalAmount > 0 ? `Owed originally ${money(x.originalAmount)}` : 'One payment · no interest']),
+      ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.dueDate ? ' · next ' + fmtDate(x.dueDate) : ''}`] : (x.dueDate ? [`Pay by ${fmtDate(x.dueDate)}`] : [])), ...payLines(x.payments, 'Payments made')], excluded: !!x.excludeFromNetWorth }));
   live(book.loans).forEach(x => {
     const pays = x.payments || [];
     const next = pays.filter(p => !p.isPaid && !p.isPrepayment).sort((a, b) => a.installmentNumber - b.installmentNumber)[0];
@@ -217,6 +218,12 @@ export function txLines(es, empty) {
   const s = [...es].sort((a, b) => b.purchaseDate - a.purchaseDate), one = e => { const q = +e.unitsAllotted || 0, sell = q < 0, nm = sell ? 'Sell' : e.isSip ? 'SIP' : 'Buy';
     return `${fmtDate(e.purchaseDate)} · ${nm} ${+Math.abs(q).toFixed(4)} @ ${price2(e.navAtPurchase)} = ${money(Math.abs(sell ? (e.saleAmount ?? e.investedAmount) : e.investedAmount))}`; };
   return [`Transactions (${es.length}), latest first`, ...s.slice(0, 3).map(one), ...(s.length > 3 ? [`+ ${s.length - 3} more · open to see all`] : [])];
+}
+/** lines for a money ledger (payments made / repayments received): newest 3 */
+export function payLines(list, title) {
+  list = (list || []).filter(x => !x.isDeleted); if (!list.length) return [];
+  const s = [...list].sort((a, b) => (b.date || 0) - (a.date || 0));
+  return [`${title} (${list.length}), latest first`, ...s.slice(0, 3).map(x => `${fmtDate(x.date)} · ${money(x.amount)}${(x.mode || x.paymentMode) ? ' · ' + ({ CASH: 'Cash', TRANSFER: 'Bank transfer', UPI: 'UPI' }[x.mode || x.paymentMode] || x.mode || x.paymentMode) : ''}`), ...(s.length > 3 ? [`+ ${s.length - 3} more · open to see all`] : [])];
 }
 export function price2(n) { if (n == null || isNaN(n)) return '—'; const a = Math.abs(n), w = Math.floor(a), f = Math.round((a - w) * 100); const base = money(f === 100 ? w + 1 : w); return (n < 0 ? '-' : '') + base + (MASK ? '' : '.' + String(f === 100 ? 0 : f).padStart(2, '0')); }
 export function money(n) {

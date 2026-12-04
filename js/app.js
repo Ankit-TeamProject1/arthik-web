@@ -333,14 +333,14 @@ function screenSetup(replacing) {
 
 // ---------- main app ----------
 const NAV_W = [
-  { id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Liabilities' }, { id: 'goals', label: 'Goals' },
+  { id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Dues' }, { id: 'goals', label: 'Goals' },
   { id: 'rent', label: 'Rent' }, { id: 'recurring', label: 'Recurring' }, { id: 'settings', label: 'Settings' },
 ];
 const NAV_E = [
   { id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'budgets', label: 'Budgets' }, { id: 'settings', label: 'Settings' },
 ];
 const NAV_J = [{ id: 'dashboard', label: 'Home' }, { id: 'items', label: 'My items' }, { id: 'locations', label: 'Places' }, { id: 'settings', label: 'Settings' }];
-const NAV_WM = [{ id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Liabilities' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
+const NAV_WM = [{ id: 'dashboard', label: 'Home' }, { id: 'liabilities', label: 'Dues' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const NAV_EM = [{ id: 'dashboard', label: 'Home' }, { id: 'transactions', label: 'Entries' }, { id: 'recurring', label: 'Recurring' }, { id: 'more', label: 'More' }];
 const view = { cache: null };
 let em = 0; // Expense dashboard month offset (0 = this month, -1 = last month...)
@@ -968,16 +968,22 @@ function openAddLiability() {
     h('p', { class: 'small' }, 'A bank loan gets a full EMI schedule you can tick off. A credit card tracks the bill and its pay-by date. Other money is a single amount you owe, with an optional pay-by date or your own EMI.')));
 }
 function pageLiabilities() {
-  const c = computed(), all = c.liabilities, list = all.filter(l => !liabKind || liabKindOf(l) === liabKind), total = list.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0);
+  const c = computed(), all = c.liabilities, list = all.filter(l => !liabKind || liabKindOf(l) === liabKind), total = all.filter(l => !l.excluded).reduce((a, l) => a + l.value, 0);
+  const rc = (c.byKey.receivable && c.byKey.receivable.items) || [], recTotal = rc.filter(r => !r.excluded).reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
   const kinds = [['LOAN', 'Loans'], ['CARD', 'Credit cards'], ['OTHER', 'Other dues']].map(([k, l]) => [k, l, all.filter(x => liabKindOf(x) === k).length]).filter(x => x[2]);
   if (liabKind && !kinds.some(x => x[0] === liabKind)) liabKind = '';
   const tab = (label, on, fn, n) => h('button', { type: 'button', class: 'chip2' + (on ? ' on' : ''), onclick: () => { fn(); route(); } }, label, h('span', { class: 'cnt' }, ' ' + n));
-  return h('div', null, bookHeader('Liabilities', 'Loans, credit cards and other dues'),
-    h('section', null, h('div', { class: 'lbl' }, 'Total outstanding' + (liabKind ? ' · ' + (kinds.find(x => x[0] === liabKind) || [0, ''])[1] : '')), h('div', { class: 'big2' }, money(total))),
-    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: openAddLiability }, '+ Add')) : null,
+  return h('div', null, bookHeader('Dues', 'What I owe and what is owed to me'),
+    h('section', { class: 'duesnet' }, h('div', { class: 'lbl' }, net >= 0 ? 'Net position · you are owed more' : 'Net position · you owe more'), h('div', { class: 'big2' }, (net < 0 ? '−' : '') + money(Math.abs(net))),
+      h('div', { class: 'hsub' }, h('span', null, 'I owe ', h('b', null, money(total))), h('span', null, 'Owed to me ', h('b', null, money(recTotal))))),
+    h('h3', { class: 'dsec' }, 'I owe'),
+    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: openAddLiability }, '+ Add what I owe')) : null,
     kinds.length > 1 ? h('div', { class: 'tabrow', role: 'tablist', 'aria-label': 'Type' }, tab('All', !liabKind, () => { liabKind = ''; }, all.length), kinds.map(([k, l, n]) => tab(l, liabKind === k, () => { liabKind = k; }, n))) : null,
     list.length > 1 ? sortBar() : null,
-    list.length ? h('div', { class: 'list' }, sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, 'No liabilities.'));
+    list.length ? h('div', { class: 'list' }, sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, 'Nothing owed.'),
+    h('h3', { class: 'dsec' }, 'Owed to me'),
+    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: () => openWealth('receivable', null) }, '+ Add money lent')) : null,
+    rc.length ? h('div', { class: 'list' }, rc.map(r => itemCard(r, 'receivable'))) : h('p', { class: 'empty' }, 'Nobody owes you.'));
 }
 
 function pageGoals() {
@@ -1413,6 +1419,31 @@ const fdDays = s => ((+s._ty || 0) * 12 + (+s._tm || 0)) * 30.4375 + (+s._td || 
 const fdAutoWhy = s => s.payoutMode === 'PAYOUT' ? 'interest is paid out regularly, so it works as simple interest.' : (fdDays(s) > 0 && fdDays(s) < 180 ? 'a short FD (under 180 days) normally uses simple interest.' : 'a cumulative FD compounds, usually every quarter.');
 function fdAuto(s) { s.interestType = s.payoutMode === 'PAYOUT' || (fdDays(s) > 0 && fdDays(s) < 180) ? 'SIMPLE' : 'COMPOUND'; if (s.interestType === 'COMPOUND' && !['MONTHLY', 'QUARTERLY', 'ANNUALLY', 'CUMULATIVE'].includes(s.compoundingFrequency)) s.compoundingFrequency = 'QUARTERLY'; }
 const INS_BASIS = { TERM: 'NONE', HEALTH: 'NONE', ULIP: 'MARKET', PENSION: 'GUARANTEED', MONEY_BACK: 'GUARANTEED', ENDOWMENT: 'BONUS', OTHER: 'OTHER' };
+// ----- calculator for amounts you update by hand: shows the current value, add / subtract, the updated value, Save / Discard -----
+const CALC_KEYS = new Set(['currentBalance', 'currentValue', 'outstandingBalance', 'currentAmount', 'totalContributed']);
+function calcField(input, st, f, repaint) {
+  const panel = h('div', { class: 'calcpanel' }), row = h('div', { class: 'numrow' }, input);
+  const btn = h('button', { type: 'button', class: 'calcbtn', title: 'Calculator: add or subtract', 'aria-label': 'Calculator for ' + (typeof f.label === 'function' ? f.label(st) : f.label) }, '🧮');
+  const val = () => { const v = parseFloat(String(st[f.k] == null ? '' : st[f.k]).replace(/,/g, '')); return isFinite(v) ? Math.round(v * 100) / 100 : 0; };
+  btn.onclick = () => {
+    if (panel.childNodes.length) { panel.replaceChildren(); return; }
+    const c = { amt: '', mode: 'ADD' }, cur = val();
+    const num = () => { const t = c.amt.replace(/,/g, '').trim(); if (!t) return 0; const v = parseFloat(t); return isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : NaN; };
+    const after = () => { const v = num(); return isNaN(v) ? NaN : Math.round((cur + (c.mode === 'ADD' ? v : -v)) * 100) / 100; };
+    const amt = h('input', { type: 'text', inputmode: 'decimal', class: 'amt', placeholder: '0', 'aria-label': 'Amount to add or subtract', autocomplete: 'off', oninput: e => { c.amt = e.target.value; draw(); } });
+    const mode = h('div'), res = h('div', { class: 'cashline big' }), save = h('button', { type: 'button', class: 'btn primary' }, 'Save'), disc = h('button', { type: 'button', class: 'btn ghost' }, 'Discard');
+    const draw = () => { const n = after(), bad = isNaN(n) || n < 0;
+      mode.replaceChildren(chipRow([['ADD', '＋ Add'], ['SUB', '－ Subtract']], () => c.mode, v => { c.mode = v; draw(); }, v => v === 'ADD' ? '#16A34A' : '#DC2626'));
+      res.replaceChildren(h('span', null, 'Updated balance'), h('b', { class: bad ? 'down' : (n > cur ? 'up' : n < cur ? 'down' : '') }, isNaN(n) ? '—' : money(n)));
+      save.disabled = bad; };
+    save.onclick = () => { const n = after(); if (isNaN(n) || n < 0) return; st[f.k] = String(n); st._force = [f.k]; toast('Updated balance ' + money(n) + ' is in the box. Press Save below to keep it.'); repaint(); };
+    disc.onclick = () => panel.replaceChildren();
+    panel.append(h('div', { class: 'cashline' }, h('span', null, 'Current balance'), h('b', null, money(cur))), h('div', { class: 'flbl' }, 'Amount to add or subtract'), amt, mode, res, h('div', { class: 'actions' }, disc, save));
+    draw(); amt.focus();
+  };
+  row.append(btn);
+  return h('div', null, row, panel);
+}
 // ----- buy / sell transactions for mutual funds, shares and broker holdings (all share one entry shape) -----
 // An entry: {units (+buy / -sell), investedAmount (cost; for a sell it is the cost removed), navAtPurchase (price), saleAmount (sells), purchaseDate, isSip, txType}
 function reCost(ents, ou, oc) {
@@ -1632,13 +1663,17 @@ Object.assign(WSPEC, {
       F.text('name', 'Name', { req: 1, ph: 'e.g. HDFC credit card' }), F.chips('liabilityType', 'Type', null, {}),
       F.chips('_mode', 'How is it repaid?', [['FULL', 'One payment (no interest)'], ['EMI', 'EMIs with interest']]),
       F.num('outstandingBalance', 'Amount still to pay', { req: 1, rs: 1, zero: 1 }),
-      F.date('dueDate', 'Pay by (optional)', { opt: 1, show: s => s._mode === 'FULL' }),
+      F.num('originalAmount', 'Amount owed originally (optional)', { nullable: 1, rs: 1, show: s => s._mode === 'FULL' }),
+      F.num('monthlyInstallment', 'Monthly instalment (optional)', { nullable: 1, rs: 1, show: s => s._mode === 'FULL' }),
+      F.date('dueDate', 'Pay by / next instalment due (optional)', { opt: 1, show: s => s._mode === 'FULL' }),
       F.num('principalAmount', 'Original amount', { req: 1, rs: 1, min: 0.01, show: s => s._mode === 'EMI' }), F.num('interestRate', 'Interest rate (% per year)', { show: s => s._mode === 'EMI', zero: 1 }),
       F.num('emiAmount', 'EMI per month', { req: 1, rs: 1, min: 0.01, show: s => s._mode === 'EMI' }), F.num('tenureMonths', 'Tenure (months)', { req: 1, int: 1, min: 1, show: s => s._mode === 'EMI' }),
       F.date('startDate', 'Started on', { req: 1, show: s => s._mode === 'EMI' }) ],
+    entries: { key: 'payments', label: 'Payments made', tab: 'Payments', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add payment', mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] },
+      show: st => st._mode === 'FULL' },
     pre: st => { st._mode = (+st.emiAmount > 0 || +st.tenureMonths > 0 || +st.interestRate > 0) ? 'EMI' : 'FULL'; },
-    post: (rec, st, src) => { if (rec._mode === 'FULL') { rec.principalAmount = rec.outstandingBalance; rec.interestRate = 0; rec.tenureMonths = 0; rec.emiAmount = 0; rec.startDate = src ? src.startDate : Date.now(); rec.dueDate = rec.dueDate || null; } else rec.dueDate = null; delete rec._mode; },
-    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', principalAmount: '', interestRate: '', tenureMonths: '', emiAmount: '', startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
+    post: (rec, st, src) => { if (rec._mode === 'FULL') { const o = +rec.originalAmount; if (o > 0 && Array.isArray(rec.payments)) rec.outstandingBalance = Math.max(0, Math.round((o - rec.payments.reduce((a, x) => a + (+x.amount || 0), 0)) * 100) / 100); if (!(rec.monthlyInstallment > 0)) rec.monthlyInstallment = null; if (!(rec.outstandingBalance > 0) && rec.monthlyInstallment) rec.dueDate = null; rec.principalAmount = rec.outstandingBalance; rec.interestRate = 0; rec.tenureMonths = 0; rec.emiAmount = 0; rec.startDate = src ? src.startDate : Date.now(); rec.dueDate = rec.dueDate || null; } else rec.dueDate = null; delete rec._mode; },
+    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', originalAmount: null, monthlyInstallment: null, payments: [], principalAmount: '', interestRate: '', tenureMonths: '', emiAmount: '', startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
   card: { arr: 'liabilities', nameKey: 'name', noun: 'credit card', fields: [
       F.text('name', 'Card name', { req: 1, ph: 'e.g. HDFC credit card' }),
       F.num('outstandingBalance', 'Amount still to pay', { req: 1, rs: 1, zero: 1 }),
@@ -1646,10 +1681,11 @@ Object.assign(WSPEC, {
       F.chips('repeatsMonthly', 'Repeats every month?', [['false', 'No (one bill)'], ['true', 'Yes, same day each month']]),
       F.num('repeatMonthsLeft', 'Number of EMIs / months to repeat (optional)', { nullable: 1, int: 1, min: 1, show: s => s.repeatsMonthly === 'true' }),
       { k: '_rnote', t: 'note', text: s => s.repeatsMonthly === 'true' ? 'After you mark a bill paid, the pay-by date moves to the same day next month and you are reminded again. Update the amount when the new bill arrives. With a number, the repeat stops by itself after that many payments; leave it empty to repeat until you stop it.' : '' } ],
+    entries: { key: 'payments', label: 'Payments made', tab: 'Payments', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add payment', mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] } },
     pre: st => { st.repeatsMonthly = String(!!st.repeatsMonthly); },
     check: rec => rec.repeatsMonthly === 'true' && !rec.dueDate ? 'Choose the pay-by date first; the reminder repeats on the same day every month.' : '',
     post: (rec, st, src) => { rec.repeatsMonthly = rec.repeatsMonthly === 'true'; if (!rec.repeatsMonthly || !(rec.repeatMonthsLeft > 0)) rec.repeatMonthsLeft = null; rec.liabilityType = 'CREDIT_CARD'; if (!(+rec.emiAmount > 0)) { rec.principalAmount = rec.outstandingBalance; rec.interestRate = 0; rec.tenureMonths = 0; rec.emiAmount = 0; } rec.startDate = rec.startDate || (src ? src.startDate : Date.now()); rec.dueDate = rec.dueDate || null; },
-    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', repeatsMonthly: false, repeatMonthsLeft: null, principalAmount: 0, interestRate: 0, tenureMonths: 0, emiAmount: 0, startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
+    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', payments: [], repeatsMonthly: false, repeatMonthsLeft: null, principalAmount: 0, interestRate: 0, tenureMonths: 0, emiAmount: 0, startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
   loan: { arr: 'loans', nameKey: 'name', noun: 'loan', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Home loan' }), F.text('lenderName', 'Lender (optional)', { ph: 'e.g. SBI' }),
       F.pick('lenderName', 'Lender (optional)', 'bank'),
@@ -1768,6 +1804,7 @@ function openWealth(key, it, preset) {
           btn.onclick = () => openBankPicker(st[f.k], optionList(f.kind, S.data), (n, isNew) => { st[f.k] = n; if (isNew && !newPicks.some(x => x.kind === f.kind && sameName(x.name, n))) newPicks.push({ kind: f.kind, name: n }); paintB(); updPrev(); }, f.kind); ctl = btn; }
         else if (f.t === 'tenure') ctl = h('div', { class: 'ten3' }, [['_ty', 'Years'], ['_tm', 'Months'], ['_td', 'Days']].map(([k, l]) => h('label', { class: 'tenbox' }, h('input', { type: 'text', inputmode: 'numeric', value: st[k] || '', placeholder: '0', 'aria-label': l, autocomplete: 'off', oninput: e => { st[k] = e.target.value.replace(/\D/g, ''); if (spec.auto) { st._auto = true; paint(); } } }), h('span', null, l))));
         else ctl = h('input', { type: 'text', value: st[f.k] == null ? '' : String(st[f.k]), inputmode: f.t === 'num' ? 'decimal' : null, placeholder: f.ph || '', 'aria-label': fl(f), autocomplete: 'off', oninput: e => { st[f.k] = e.target.value; updPrev(); refreshNotes(); } });
+        if (f.t === 'num' && CALC_KEYS.has(f.k)) return h('div', null, h('div', { class: 'flbl' }, fl(f)), calcField(ctl, st, f, paint));
         return h('div', null, h('div', { class: 'flbl' }, fl(f)), ctl);
     };
     const wraps = spec.fields.map(() => h('div', null)); fieldsBox.append(...wraps);
@@ -2273,15 +2310,15 @@ function showWealthDue(ignoreSnooze, only) {
           h('div', { class: 'actions' }, btn, no));
         btn.onclick = () => run(btn, 'Renewed ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, rate: st.rate, months: st.months, start: tsOf(st.start) }, Date.now(), d)));
         no.onclick = () => run(no, 'Okay, not renewing', () => mutateWealth(b => declineInBook(b, it)));
-      } else if (it.type === 'LIAB' || it.type === 'INS') {
+      } else if ((it.type === 'LIAB' && !it.inst) || it.type === 'INS') {
         btn.textContent = it.type === 'LIAB' ? 'Mark paid' : 'Premium paid';
         body.push(h('div', { class: 'actions' }, btn)); btn.onclick = () => run(btn, 'Done ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: it.amount }, Date.now(), d)));
       } else {
-        btn.textContent = it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' || it.type === 'INSPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
+        btn.textContent = it.type === 'LIAB' ? 'Paid' : it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' || it.type === 'INSPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
         const nav = it.needsNav ? fl('NAV', inp('NAV', 'nav')) : null;
         const mode = it.type === 'RENT' ? fl('Paid by', h('select', { 'aria-label': 'How was it paid', onchange: e => { st.mode = e.target.value; } }, [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']].map(([v, l]) => h('option', { value: v, selected: v === st.mode }, l)))) : null;
-        const skip = SKIPPABLE.has(it.type) ? h('button', { type: 'button', class: 'btn ghost' }, it.type === 'RECV' ? 'Not received this month' : 'Skip this month') : null; if (skip) skip.onclick = () => { if (it.type !== 'RECV' && !confirm('Skip ' + it.name + ' for ' + new Date(it.due).toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '? Nothing will be recorded for that month.')) return; run(skip, it.type === 'RECV' ? 'Moved to next month' : 'Skipped ✓', () => mutateWealth(b => skipOccurrence(b, it))); };
-        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'FDPAY' ? 'Interest received' : it.type === 'INSPAY' ? 'Payout received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
+        const skip = SKIPPABLE.has(it.type) && (it.type !== 'LIAB' || it.inst) ? h('button', { type: 'button', class: 'btn ghost' }, it.type === 'RECV' ? 'Not received this month' : it.type === 'LIAB' ? 'Not paid this month' : 'Skip this month') : null; if (skip) skip.onclick = () => { if (it.type !== 'RECV' && it.type !== 'LIAB' && !confirm('Skip ' + it.name + ' for ' + new Date(it.due).toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '? Nothing will be recorded for that month.')) return; run(skip, it.type === 'RECV' || it.type === 'LIAB' ? 'Moved to next month' : 'Skipped ✓', () => mutateWealth(b => skipOccurrence(b, it))); };
+        body.push(h('div', { class: 'two' }, fl(it.type === 'RENT' ? 'Rent received' : it.type === 'RECV' ? 'Instalment received' : it.type === 'LIAB' ? 'Instalment paid' : it.type === 'FDPAY' ? 'Interest received' : it.type === 'INSPAY' ? 'Payout received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Interest credited' : 'Amount', inp('Amount', 'amt')), nav || mode || h('div')), h('div', { class: 'actions' }, btn, skip));
         btn.onclick = () => run(btn, 'Recorded ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, nav: st.nav, mode: st.mode }, Date.now(), d)));
       }
       return h('div', { class: 'item' }, ...head, ...body); });

@@ -362,3 +362,21 @@ main input[type=search]{width:100%;box-sizing:border-box}
 @media(min-width:700px){.jtile{flex-basis:180px;width:180px}.jtimg{width:180px;height:180px}}
 
 .iline.snz{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px;color:var(--muted,#667)}.iline.snz .btn{padding:6px 12px;min-height:0}
+
+.numrow{display:flex;gap:8px;align-items:center}.numrow input{flex:1;min-width:0}
+.calcbtn{flex:0 0 auto;width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--soft);font-size:20px;cursor:pointer;line-height:1}
+.calcpanel{margin-top:8px}.calcpanel:not(:empty){border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--soft)}
+.calcpanel .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:10px}
+.dsec{margin:18px 2px 8px;font-size:1.05rem}
+.duesnet .hsub{margin-top:6px}
+.jcropov{align-items:center;justify-content:center;padding:12px}
+.jcrop{background:var(--card,#fff);color:inherit;border-radius:16px;padding:14px;max-width:560px;width:100%;max-height:96vh;overflow:auto}
+.cstage{position:relative;display:inline-block;max-width:100%;margin:8px 0;touch-action:none;user-select:none;overflow:hidden;line-height:0}
+.cimg{display:block;max-width:100%;max-height:52vh;user-select:none;-webkit-user-drag:none}
+.cbox{position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.55);cursor:move}
+.chand{position:absolute;width:32px;height:32px;background:transparent}
+.chand::after{content:"";position:absolute;width:16px;height:16px;background:#fff;border-radius:50%;box-shadow:0 0 0 2px rgba(0,0,0,.35)}
+.chand.nw{left:0;top:0}.chand.nw::after{left:4px;top:4px}
+.chand.ne{right:0;top:0}.chand.ne::after{right:4px;top:4px}
+.chand.sw{left:0;bottom:0}.chand.sw::after{left:4px;bottom:4px}
+.chand.se{right:0;bottom:0}.chand.se::after{right:4px;bottom:4px}
