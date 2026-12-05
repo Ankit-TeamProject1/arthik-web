@@ -993,8 +993,8 @@ const gotOwe = bal => bal > 0 ? 'You will get ' + money(bal) : bal < 0 ? 'You ow
 const balCls = bal => bal > 0 ? 'ldg-get' : bal < 0 ? 'ldg-owe' : 'ldg-zero';
 // older records that are not in a ledger yet: money lent, and "Others" dues without an EMI
 function oldDues(c) {
-  const recv = ((c.byKey.receivable && c.byKey.receivable.items) || []).filter(i => !i.ledger && !i.excluded);
-  const oth = c.liabilities.filter(l => liabKindOf(l) === 'OTHER' && !(l.src && l.src.emiAmount > 0) && !l.excluded);
+  const recv = ((c.byKey.receivable && c.byKey.receivable.items) || []).filter(i => !i.ledger);
+  const oth = c.liabilities.filter(l => liabKindOf(l) === 'OTHER' && !(l.src && l.src.emiAmount > 0));
   return { recv, oth };
 }
 function pageDues() {
@@ -1032,7 +1032,7 @@ function ledgerCard(a) {
   const bal = ledgerBal(a), es = a.entries || [], last = es.reduce((m, e) => Math.max(m, e.date || 0), 0);
   return h('a', { class: 'item acc clk ldgcard', href: '#/ledger/' + a.uid, style: { '--acc': bal < 0 ? '#dc2626' : '#22C55E' } },
     h('div', { class: 'irow' }, h('div', { class: 'iname' }, a.name), h('div', { class: 'ival ' + balCls(bal) }, bal === 0 ? 'Settled' : money(Math.abs(bal)))),
-    h('div', { class: 'isub' }, bal > 0 ? 'You will get' : bal < 0 ? 'You owe' : 'Nothing pending', a.note ? ' · ' + a.note : ''),
+    h('div', { class: 'isub' }, bal > 0 ? 'You will get' : bal < 0 ? 'You owe' : 'Nothing pending', a.note ? ' · ' + a.note : '', a.excludeFromNetWorth ? ' · not in Net Worth' : ''),
     h('div', { class: 'iline dim' }, es.length + ' entr' + (es.length === 1 ? 'y' : 'ies') + (last ? ' · last ' + fmtDate(last) : '')));
 }
 function pageLedger(uid) {
@@ -1046,10 +1046,14 @@ function pageLedger(uid) {
       h('button', { class: 'btn ldgbtn gave', onclick: () => openLedgerEntry(a.uid, 'GAVE', null) }, h('b', null, 'I gave'), h('small', null, 'Debit · money went out')),
       h('button', { class: 'btn ldgbtn got', onclick: () => openLedgerEntry(a.uid, 'GOT', null) }, h('b', null, 'I got'), h('small', null, 'Credit · money came in'))) : null,
     canEdit() ? h('div', { class: 'row', style: { margin: '8px 0' } }, h('button', { class: 'btn ghost', onclick: () => openLedgerAccount(a) }, '✎ Edit name or delete')) : null,
-    rows.length ? h('div', { class: 'list' }, rows.map(({ e, run: r }) => h('div', { class: 'item' + (canEdit() ? ' clk' : ''), role: canEdit() ? 'button' : null, tabindex: canEdit() ? 0 : null, onclick: canEdit() ? () => openLedgerEntry(a.uid, e.dir, e) : null },
-      h('div', { class: 'irow' }, h('div', { class: 'iname' }, (e.dir === 'GAVE' ? 'I gave' : 'I got') + ' · ' + fmtDate(e.date)), h('div', { class: 'ival ' + (e.dir === 'GAVE' ? 'ldg-owe' : 'ldg-get') }, (e.dir === 'GAVE' ? '' : '') + money(e.amount))),
-      e.note ? h('div', { class: 'isub' }, e.note) : null, h('div', { class: 'iline dim' }, 'Balance after this: ' + gotOwe(r))))) : h('p', { class: 'empty' }, 'No entries yet. Use “I gave” when you hand over money, “I got” when money comes to you.'));
+    rows.length ? h('div', { class: 'ldgwrap' }, h('table', { class: 'ldgtab' },
+      h('thead', null, h('tr', null, ['Date', 'Notes', 'Amount', 'Cr/Dr', 'Balance'].map((t, i) => h('th', { class: i >= 2 ? 'r' : '' }, t)))),
+      h('tbody', null, rows.slice().reverse().map(({ e, run: r }) => h('tr', { class: canEdit() ? 'clk' : '', tabindex: canEdit() ? 0 : null, onclick: canEdit() ? () => openLedgerEntry(a.uid, e.dir, e) : null },
+        h('td', { class: 'dt' }, shortDate(e.date)), h('td', { class: 'nt' }, e.note || '—'), h('td', { class: 'r' }, money(e.amount)), h('td', { class: 'r ' + (e.dir === 'GAVE' ? 'ldg-owe' : 'ldg-get') }, e.dir === 'GAVE' ? 'Dr' : 'Cr'), h('td', { class: 'r' }, money(Math.abs(r)) + ' ' + (r >= 0 ? 'Dr' : 'Cr'))))),
+      h('tfoot', null, h('tr', null, h('td', { colspan: 4 }, 'Closing balance'), h('td', { class: 'r' }, money(Math.abs(bal)) + ' ' + (bal >= 0 ? 'Dr' : 'Cr'))))),
+      h('p', { class: 'small' }, 'Dr (debit) = money you gave, they owe you. Cr (credit) = money you got. A balance ending in Dr means you will get it; ending in Cr means you owe it. Tap a row to edit.')) : h('p', { class: 'empty' }, 'No entries yet. Use “I gave” when you hand over money, “I got” when money comes to you.'));
 }
+const shortDate = t => { const d = new Date(t); return d.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + String(d.getFullYear()).slice(2); };
 function openLedgerEntry(uid, dir0, e0) {
   const st = { dir: dir0, amt: e0 ? String(e0.amount) : '', date: dstr(e0 ? e0.date : Date.now()), note: e0 ? e0.note || '' : '' };
   sheetForm(e0 ? 'Edit entry' : dir0 === 'GAVE' ? 'I gave' : 'I got', api => {
@@ -1068,7 +1072,7 @@ function openLedgerEntry(uid, dir0, e0) {
   });
 }
 function openLedgerAccount(a0) {
-  const book = currentBook(), st = { name: a0 ? a0.name : '', note: a0 ? a0.note || '' : '', open: '', dir: 'GAVE' };
+  const book = currentBook(), st = { name: a0 ? a0.name : '', note: a0 ? a0.note || '' : '', open: '', dir: 'GAVE', nw: a0 ? !a0.excludeFromNetWorth : true };
   sheetForm(a0 ? 'Edit account' : 'New ledger account', api => {
     const name = h('input', { type: 'text', value: st.name, maxlength: 60, placeholder: 'e.g. Rahul', 'aria-label': 'Name', autocomplete: 'off', oninput: ev => { st.name = ev.target.value; } });
     const note = h('input', { type: 'text', value: st.note, maxlength: 80, placeholder: 'Note (optional), e.g. friend, office', 'aria-label': 'Note', oninput: ev => { st.note = ev.target.value; } });
@@ -1079,11 +1083,11 @@ function openLedgerAccount(a0) {
       const ov = st.open ? Math.round(parseFloat(st.open) * 100) / 100 : 0; if (st.open && !(ov > 0)) return api.fail('The opening amount must be above zero, or leave it empty.');
       const uid = a0 ? a0.uid : newUid();
       api.run(save, 'Saving…', () => mutateWealth(b => { b.wealthLedger = b.wealthLedger || [];
-        if (a0) { const a = b.wealthLedger.find(x => x.uid === a0.uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.name = nm; a.note = st.note.trim(); }
-        else b.wealthLedger.push({ uid, name: nm, note: st.note.trim(), createdAt: Date.now(), isArchived: false, entries: ov > 0 ? [{ uid: newUid(), dir: st.dir, amount: ov, date: Date.now(), note: 'Opening balance' }] : [] }); }))
+        if (a0) { const a = b.wealthLedger.find(x => x.uid === a0.uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.name = nm; a.note = st.note.trim(); a.excludeFromNetWorth = !st.nw; }
+        else b.wealthLedger.push({ uid, name: nm, note: st.note.trim(), createdAt: Date.now(), isArchived: false, excludeFromNetWorth: !st.nw, entries: ov > 0 ? [{ uid: newUid(), dir: st.dir, amount: ov, date: Date.now(), note: 'Opening balance' }] : [] }); }))
         .then(ok => { if (ok) { toast('Saved ✓'); if (!a0) location.hash = '#/ledger/' + uid; } }); };
     if (del) del.onclick = () => { if (!confirm('Delete this account? It moves to Recently deleted and you can bring it back.')) return; api.run(del, 'Deleting…', () => mutateWealth(b => { const a = (b.wealthLedger || []).find(x => x.uid === a0.uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.isArchived = true; a.deletedAt = Date.now(); })).then(ok => { if (ok) { toast('Deleted'); location.hash = '#/dues'; } }); };
-    return h('div', null, h('div', { class: 'flbl' }, 'Name'), name, h('div', { class: 'flbl' }, 'Note'), note,
+    return h('div', null, h('div', { class: 'flbl' }, 'Name'), name, h('div', { class: 'flbl' }, 'Note'), note, toggleRow('Count in Net Worth', () => st.nw, v => { st.nw = v; }),
       a0 ? null : h('div', null, h('div', { class: 'flbl' }, 'Already some balance? (optional)'), chipRow([['GAVE', 'They owe me'], ['GOT', 'I owe them']], () => st.dir, v => { st.dir = v; }), op),
       h('div', { class: 'actions' }, save, del));
   });
@@ -1094,24 +1098,24 @@ function convertPlan(c) {
   old.recv.forEach(it => { const x = it.src, reps = x.repayments || [], repSum = reps.reduce((a, r) => a + (+r.amount || 0), 0), cur = +x.currentAmount || 0, lent = +x.originalAmount > 0 ? +x.originalAmount : cur + repSum, d0 = x.createdAt || x.lastUpdatedAt || Date.now();
     const es = [{ uid: newUid(), dir: 'GAVE', amount: lent, date: d0, note: +x.originalAmount > 0 ? 'Amount lent' : 'Opening balance' }, ...reps.map(r => ({ uid: newUid(), dir: 'GOT', amount: +r.amount || 0, date: r.date || Date.now(), note: r.note || 'Repayment' })).filter(r => r.amount > 0)];
     const note = [x.note, +x.monthlyInstallment > 0 ? 'instalment ' + money(x.monthlyInstallment) + '/month' : ''].filter(Boolean).join(' · ');
-    out.push({ side: 'recv', ref: x, name: x.personName, note, entries: adj(es, cur) }); });
+    out.push({ side: 'recv', ref: x, name: x.personName, note, excl: !!x.excludeFromNetWorth, entries: adj(es, cur) }); });
   old.oth.forEach(it => { const x = it.src, pays = x.payments || [], paySum = pays.reduce((a, r) => a + (+r.amount || 0), 0), cur = +x.outstandingBalance || 0, owed = +x.originalAmount > 0 ? +x.originalAmount : cur + paySum, d0 = x.createdAt || x.lastUpdatedAt || Date.now();
     const es = [{ uid: newUid(), dir: 'GOT', amount: owed, date: d0, note: +x.originalAmount > 0 ? 'Amount owed' : 'Opening balance' }, ...pays.map(r => ({ uid: newUid(), dir: 'GAVE', amount: +r.amount || 0, date: r.date || Date.now(), note: r.note || 'Payment' })).filter(r => r.amount > 0)];
     const note = [liabLabel0(x), +x.monthlyInstallment > 0 ? 'instalment ' + money(x.monthlyInstallment) + '/month' : ''].filter(Boolean).join(' · ');
-    out.push({ side: 'liab', ref: x, name: x.name, note, entries: adj(es, -cur) }); });
+    out.push({ side: 'liab', ref: x, name: x.name, note, excl: !!x.excludeFromNetWorth, entries: adj(es, -cur) }); });
   return out;
 }
 const liabLabel0 = x => (LIAB_T.find(t => t[0] === x.liabilityType) || [0, ''])[1];
 function openLedgerConvert() {
   const c = computed(), plan = convertPlan(c); if (!plan.length) return toast('Nothing to convert.');
-  const groups = new Map(); plan.forEach(p => { const k = p.name.trim().toLowerCase(), g = groups.get(k) || { name: p.name.trim(), items: [], entries: [], note: '' }; g.items.push(p); g.entries.push(...p.entries); g.note = g.note || p.note; groups.set(k, g); });
+  const groups = new Map(); plan.forEach(p => { const k = p.name.trim().toLowerCase(), g = groups.get(k) || { name: p.name.trim(), items: [], entries: [], note: '', excl: true }; g.excl = g.excl && p.excl; g.items.push(p); g.entries.push(...p.entries); g.note = g.note || p.note; groups.set(k, g); });
   const existing = n => liveLedger(currentBook()).find(x => x.name.trim().toLowerCase() === n.toLowerCase());
   sheetForm('Convert to ledger', api => h('div', null,
-    h('p', { class: 'small' }, 'Each person below becomes one ledger account with the old amounts as entries. Your Net Worth does not change. If a person both owes you and is owed by you, the two are joined into one balance. The old records go to Recently deleted, so you can bring them back.'),
-    h('div', { class: 'okbox' }, [...groups.values()].map(g => { const bal = ledgerBal({ entries: g.entries }), ex = existing(g.name); return h('div', { class: 'irow', style: { margin: '4px 0' } }, h('div', null, h('b', null, g.name), h('div', { class: 'small' }, g.entries.length + (g.entries.length === 1 ? ' entry' : ' entries') + (g.items.length > 1 ? ' · lent and owed joined' : '') + (ex ? ' · added to your existing account' : ''))), h('div', { class: 'ival ' + balCls(bal) }, gotOwe(bal))); })),
+    h('p', { class: 'small' }, 'Each person below becomes one ledger account with the old amounts as entries. Net Worth does not change (records that were switched off for Net Worth stay switched off). If a person both owes you and is owed by you, the two are joined into one balance. The old records go to Recently deleted, so you can bring them back.'),
+    h('div', { class: 'okbox' }, [...groups.values()].map(g => { const bal = ledgerBal({ entries: g.entries }), ex = existing(g.name); return h('div', { class: 'irow', style: { margin: '4px 0' } }, h('div', null, h('b', null, g.name), h('div', { class: 'small' }, g.entries.length + (g.entries.length === 1 ? ' entry' : ' entries') + (g.items.length > 1 ? ' · lent and owed joined' : '') + (ex ? ' · added to your existing account' : '') + (g.excl && !ex ? ' · stays out of Net Worth, as now' : ''))), h('div', { class: 'ival ' + balCls(bal) }, gotOwe(bal))); })),
     h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary big', onclick: ev => api.run(ev.currentTarget, 'Converting…', () => mutateWealth(b => { b.wealthLedger = b.wealthLedger || [];
       groups.forEach(g => { let a = b.wealthLedger.find(x => !x.isArchived && x.name.trim().toLowerCase() === g.name.toLowerCase());
-        if (!a) { a = { uid: newUid(), name: g.name, note: g.note || '', createdAt: Date.now(), isArchived: false, entries: [] }; b.wealthLedger.push(a); } a.entries = (a.entries || []).concat(g.entries);
+        if (!a) { a = { uid: newUid(), name: g.name, note: g.note || '', createdAt: Date.now(), isArchived: false, excludeFromNetWorth: !!g.excl, entries: [] }; b.wealthLedger.push(a); } a.entries = (a.entries || []).concat(g.entries);
         g.items.forEach(p => { const arr = p.side === 'recv' ? b.wealthReceivables : b.liabilities, key = p.side === 'recv' ? 'personName' : 'name';
           const o = (arr || []).find(x => !x.isArchived && ((p.ref.uid && x.uid === p.ref.uid) || (!p.ref.uid && x[key] === p.ref[key]))); if (!o) throw new Error('An older record changed meanwhile. Open Dues again and retry.'); o.isArchived = true; o.deletedAt = Date.now(); o.convertedToLedger = a.uid; }); });
     })).then(ok => ok && toast(groups.size + ' account' + (groups.size > 1 ? 's' : '') + ' created ✓')) }, 'Confirm and convert'))));

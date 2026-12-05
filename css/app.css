@@ -409,3 +409,10 @@ main input[type=search]{width:100%;box-sizing:border-box}
 .lrow{border:1px solid var(--line,#e5e7eb);border-radius:12px;padding:10px;margin:6px 0;background:var(--card,#fff)}
 .lrow.paid{opacity:.75}.lrow.next{border-color:var(--brand,#ff5722);box-shadow:0 0 0 2px rgba(255,87,34,.15)}
 .lact{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:6px}
+.ldgwrap{overflow-x:auto;margin:10px 0}
+.ldgtab{width:100%;border-collapse:collapse;font-size:12px;background:var(--card,#fff)}
+.ldgtab th{text-align:left;font-weight:600;color:#6b7280;border-bottom:2px solid var(--line,#e5e7eb);padding:6px 4px;white-space:nowrap}
+.ldgtab td{padding:7px 4px;border-bottom:1px solid var(--line,#eef0f3);vertical-align:top}
+.ldgtab .r{text-align:right;white-space:nowrap}.ldgtab .dt{white-space:nowrap}.ldgtab .nt{overflow-wrap:anywhere;min-width:60px}
+.ldgtab tr.clk{cursor:pointer}.ldgtab tr.clk:hover{background:rgba(0,0,0,.03)}
+.ldgtab tfoot td{font-weight:700;border-top:2px solid var(--line,#e5e7eb);border-bottom:0}

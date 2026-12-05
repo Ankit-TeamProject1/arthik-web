@@ -155,7 +155,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   live(book.manualAssets).forEach(x => add('asset', { src: x, name: x.name, sub: assetLabel(x.assetType), value: x.currentValue, lines: [`Updated ${fmtDate(x.lastUpdatedByUserAt)}`], excluded: x.excludeFromNetWorth }));
   live(book.bankBalances).forEach(x => add('bank', { src: x, name: x.bankName, sub: x.accountDetails, value: x.currentBalance, lines: [], excluded: x.excludeFromNetWorth }));
   live(book.wealthReceivables).forEach(x => add('receivable', { src: x, name: x.personName, sub: x.note, value: x.currentAmount, lines: [...(x.originalAmount > 0 ? [`Lent ${money(x.originalAmount)}`] : []), ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.nextDueDate ? ' · next ' + fmtDate(x.nextDueDate) : ''}`] : []), `Updated ${fmtDate(x.lastUpdatedAt)}`, ...payLines(x.repayments, 'Repayments received')], excluded: x.excludeFromNetWorth }));
-  live(book.wealthLedger).forEach(x => { const bal = ledgerBal(x); if (bal > 0) add('receivable', { src: x, ledger: true, name: x.name, sub: x.note || 'Ledger', value: bal, lines: [(x.entries || []).length + ' entries · you will get'] }); });
+  live(book.wealthLedger).forEach(x => { const bal = ledgerBal(x); if (bal > 0) add('receivable', { src: x, ledger: true, name: x.name, sub: x.note || 'Ledger', value: bal, lines: [(x.entries || []).length + ' entries · you will get'], excluded: x.excludeFromNetWorth }); });
   live(book.kamettiAccounts).forEach(x => {
     const bal = sum(x.entries || [], e => e.amount);
     add('kametti', { src: x, name: x.name, sub: `${money(x.monthlyAmount)}/month · ${x.totalMonths} months`, value: bal, lines: [`${(x.entries || []).length} entries`], excluded: x.excludeFromNetWorth });
@@ -167,7 +167,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   live(book.liabilities).forEach(x => liabilities.push({ key: 'liability', src: x, kind: 'Liability', name: x.name, sub: liabLabel(x.liabilityType), value: x.outstandingBalance,
     lines: [...(x.emiAmount > 0 ? [`EMI ${money(x.emiAmount)}/month · ${x.interestRate}%`] : [x.originalAmount > 0 ? `Owed originally ${money(x.originalAmount)}` : 'One payment · no interest']),
       ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.dueDate ? ' · next ' + fmtDate(x.dueDate) : ''}`] : (x.dueDate ? [`Pay by ${fmtDate(x.dueDate)}`] : [])), ...payLines(x.payments, 'Payments made')], excluded: !!x.excludeFromNetWorth }));
-  live(book.wealthLedger).forEach(x => { const bal = ledgerBal(x); if (bal < 0) liabilities.push({ key: 'ledger', src: x, kind: 'Ledger', ledger: true, name: x.name, sub: x.note || 'Ledger', value: -bal, lines: [(x.entries || []).length + ' entries · you owe'], excluded: false }); });
+  live(book.wealthLedger).forEach(x => { const bal = ledgerBal(x); if (bal < 0) liabilities.push({ key: 'ledger', src: x, kind: 'Ledger', ledger: true, name: x.name, sub: x.note || 'Ledger', value: -bal, lines: [(x.entries || []).length + ' entries · you owe'], excluded: x.excludeFromNetWorth }); });
   live(book.loans).forEach(x => {
     const pays = x.payments || [];
     const next = pays.filter(p => !p.isPaid && !p.isPrepayment).sort((a, b) => a.installmentNumber - b.installmentNumber)[0];
