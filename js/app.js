@@ -5,12 +5,14 @@ import { encrypt, decrypt, isEncrypted, recoveryInfo, addRecovery, dropRecovery,
 import { planMerge } from './merge.js';
 import { makeJewel, makeJewelBook } from './jewel.js';
 import { exportBook, planSheets } from './sheets.js';
-import { loanEmi, loanSchedule, loanPrepay, ppfEpfValue, epfParts, ppfAmt } from './calc.js';
+import { loanEmi, loanSchedule, loanPrepay, loanReset, ppfEpfValue, epfParts, ppfAmt } from './calc.js';
 import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.js';
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
+import { heldList, checkHoldings, findIdeas, fmtRet, aiSummary } from './perf.js';
+import { canListen, listen, parseRules, parseAI, isComplete, ymd } from './voice.js';
 import { skipInBook, skipOccurrence, SKIPPABLE, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
-import { COVER_KIND, GOAL_MAP, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
+import { COVER_KIND, GOAL_MAP, ledgerBal, assetLabel, utcMonth, CATS, computeBook, computeExpense, activeBooks, wealthBooks, expenseBooks, setCurrency, setMask, money, pct, fmtDate, metalLabel, price2 } from './model.js';
 
 const root = document.getElementById('app');
 const S = { space: 'me', sid: 'me', pw: null, enc: null, rev: null, modified: null, data: null, bookIdx: 0, offline: false, error: '', busy: false };
@@ -377,6 +379,9 @@ function route() {
   else if (isExp && page !== 'settings') body = pageExpenseDashboard();
   else if (page === 'cat' && arg !== 'receivable') body = pageCategory(arg);
   else if (page === 'invest') body = pageInvest();
+  else if (page === 'perf') body = pagePerf();
+  else if (page === 'ledger') body = pageLedger(arg);
+  else if (page === 'loan') body = pageLoan(arg);
   else if (page === 'dues' || page === 'liabilities' || page === 'cards' || (page === 'cat' && arg === 'receivable')) body = pageDues();
   else if (page === 'goals') body = pageGoals();
   else if (page === 'rent') body = pageRent();
@@ -385,15 +390,15 @@ function route() {
   else if (page === 'trash') body = pageTrash();
   else if (page === 'settings') body = pageSettings();
   else body = pageDashboard();
-  const active = isJ ? (page === 'piece' ? 'items' : page === 'trash' ? 'locations' : NAV_J.some(n => n.id === page) ? page : 'dashboard') : ['cat', 'invest', 'dues', 'liabilities', 'cards'].includes(page) ? 'dashboard' :  ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : (NAV.find(n => n.id === page) ? page : 'dashboard');
+  const active = isJ ? (page === 'piece' ? 'items' : page === 'trash' ? 'locations' : NAV_J.some(n => n.id === page) ? page : 'dashboard') : ['cat', 'invest', 'perf', 'dues', 'ledger', 'loan', 'liabilities', 'cards'].includes(page) ? 'dashboard' :  ['accounts', 'categories', 'trash'].includes(page) ? 'settings' : (NAV.find(n => n.id === page) ? page : 'dashboard');
   const dueN = !book || isJ ? 0 : isExp ? dueRules(book).length : wDue(book, true).length;
   const DG = !isExp && !isJ && book ? dueGroups(book) : { byCat: {}, byNav: {} };
   const mkNav = (list, act) => h('nav', { class: 'nav', 'aria-label': 'Main' }, list.map(n => h('a', { href: '#/' + n.id, class: n.id === act ? 'on' : '', 'aria-current': n.id === act ? 'page' : null }, h('span', { class: 'dot' }), n.label, n.id === 'recurring' && dueN ? h('span', { class: 'reddot', 'aria-label': dueN + ' due' }) : null, !isExp && n.id !== 'dashboard' && n.id !== 'recurring' && (n.id === 'more' ? DG.byNav.rent : DG.byNav[n.id]) ? h('span', { class: 'ordot', 'aria-label': 'something is due' }) : null)));
-  const mList = isJ ? NAV_J : isExp ? NAV_EM : NAV_WM, mActive = isJ ? active : mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest', 'dues', 'liabilities', 'cards'].includes(page) ? 'dashboard' : 'more');
+  const mList = isJ ? NAV_J : isExp ? NAV_EM : NAV_WM, mActive = isJ ? active : mList.some(n => n.id === page) ? page : (['dashboard', 'cat', 'invest', 'perf', 'dues', 'ledger', 'loan', 'liabilities', 'cards'].includes(page) ? 'dashboard' : 'more');
   const nav = mkNav(mList, mActive), sideNav = mkNav(NAV, active);
   const brandRow = () => h('div', { class: 'brand sm' }, h('img', { class: 'logo', src: 'icons/logo.png', alt: '', width: 40, height: 40 }), h('div', { class: 'brandname' }, 'Arthik'));
   const side = h('aside', { class: 'side' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker()), sideNav);
-  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), (!isExp && !isJ && canEdit() && ['dashboard', 'cat', 'invest', 'liabilities', 'goals', 'rent'].includes(page) ? h('button', { class: 'fab', 'aria-label': 'Add something', onclick: () => wealthFab(page, arg) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
+  mount(h('div', { class: 'layout' }, side, h('main', { class: 'main' }, h('div', { class: 'mbar' }, brandRow(), h('div', { class: 'bookbox' }, spacePicker(), bookPicker())), body, (isExp && canEdit() ? h('button', { class: 'fab micfab', 'aria-label': 'Speak an entry', title: 'Speak an entry (V)', onclick: openVoice }, '🎤') : null), (isExp && canEdit() ? h('button', { class: 'fab', 'aria-label': 'Add an entry', onclick: () => openEntry(null) }, '+') : null), (!isExp && !isJ && canEdit() && ['dashboard', 'cat', 'invest', 'liabilities', 'goals', 'rent'].includes(page) ? h('button', { class: 'fab', 'aria-label': 'Add something', onclick: () => wealthFab(page, arg) }, '+') : null), h('div', { class: 'foot' }, 'Arthik web ' + APP_VERSION + (canEdit() ? ' · editing on' : ' · view only') + (matchMedia('(hover:hover)').matches ? (isExp ? (canEdit() ? ' · shortcuts: N new entry, / search' : ' · shortcut: / search') : ' · shortcut: H hide values') : ''))), nav));
   decorate(page);
   window.scrollTo(0, 0);
   if (isExp && canEdit() && !dueSeen.has(S.sid + '|' + book.name)) { dueSeen.add(S.sid + '|' + book.name); if (dueRules(book).length) setTimeout(showDue, 300); }
@@ -408,6 +413,7 @@ addEventListener('keydown', e => {
   const b = currentBook(); if (!b) return;
   if (e.key === '/' && b.bookType === 'EXPENSE') { e.preventDefault(); if (!location.hash.includes('transactions')) location.hash = '#/transactions'; setTimeout(() => { const i = document.querySelector('input[type=search]'); if (i) i.focus(); }, 50); }
   else if ((e.key === 'n' || e.key === 'N') && b.bookType === 'EXPENSE' && canEdit()) { e.preventDefault(); openEntry(null); }
+  else if ((e.key === 'v' || e.key === 'V') && b.bookType === 'EXPENSE' && canEdit()) { e.preventDefault(); openVoice(); }
   else if ((e.key === 'h' || e.key === 'H') && b.bookType === 'WEALTH') { setHidden(!hidden()); view.cache = null; route(); }
 });
 
@@ -562,6 +568,12 @@ function pageDashboard() {
     const exc = x.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
     return tile(x.key === 'invest' ? '#/invest' : '#/cat/' + x.key, x.label, x.code, x.color, x.ill, money(x.total + exc), c.assets > 0 ? x.total / c.assets * 100 : 0, gain, false, [money(x.total), money(exc)], DUE.byCat[x.key], x.key === 'insurance' && (c.insurance.life || c.insurance.health) ? [mask(money(c.insurance.life)), mask(money(c.insurance.health)), c.insurance.ci ? mask(money(c.insurance.ci)) : '', c.insurance.ad ? mask(money(c.insurance.ad)) : ''] : null);
   });
+  if (heldList(book).length) { const sv = perf.rows ? { good: perf.rows.filter(x => x.verdict && x.verdict.tag === 'GOOD').length, lag: perf.rows.filter(x => x.verdict && x.verdict.tag === 'LAG').length, n: perf.rows.length, at: perf.at } : perfSaved();
+    tiles.push(h('a', { class: 'tile3d', href: '#/perf', style: { '--acc': '#7C3AED' } },
+      h('div', { class: 't3-top' }, h('span', { class: 'chip round', style: { background: '#7C3AED' } }, 'PF'), h('img', { class: 't3-ill', src: 'icons/ill/demat.svg', alt: '', width: 56, height: 56 })),
+      h('div', { class: 'tname' }, 'Performance', sv && sv.lag ? h('span', { class: 'ttag warn' }, sv.lag + ' lagging') : null),
+      h('div', { class: 't3-split' }, sv ? h('span', null, 'Doing well ', h('b', null, String(sv.good)), ' · Lagging ', h('b', null, String(sv.lag))) : h('span', null, 'Funds and shares vs Nifty 50')),
+      h('div', { class: 't3-foot' }, h('span', { class: 'tnote' }, sv ? 'Checked ' + fmtDate(sv.at) + ' · vs Nifty 50' : 'Tap to check · AI summary optional')))); }
   return h('div', null, bookHeader('Home', book.name), recoveryNudge(), backupBanner(), installHint(), wDueBanner(book),
     h('div', { class: 'toprow' },
     h('section', { class: 'card hero' },
@@ -649,9 +661,9 @@ function comingUp(book) {
     h('div', { class: 'irow' }, h('div', { class: 'iname' }, e.verb + ' ' + e.name), h('div', { class: 'ival' }, e.amount ? money(e.amount) : '')), h('div', { class: 'isub' }, fmtDate(e.date))))));
 }
 function itemCard(it, key, look, pick) {
-  const ed = !pick && canEdit() && key && WSPEC[key] && it.src;
+  const ed = !pick && canEdit() && key && WSPEC[key] && it.src && !it.ledger, lb = !pick && key === 'loan' && it.kind === 'Loan' && it.src, lk = !pick && it.ledger && it.src;
   const dd = look || DECO[key], cdef = dd ? { color: dd[0], ill: dd[1] } : null;
-  return h('div', { class: 'item' + (cdef ? ' acc' : '') + (ed || pick ? ' clk' : ''), style: cdef ? { '--acc': cdef.color } : null, role: ed || pick ? 'button' : null, tabindex: ed || pick ? 0 : null, onclick: pick || (ed ? () => openWealth(key, it) : null), onkeydown: pick ? e => { if (e.key === 'Enter') pick(); } : ed ? e => { if (e.key === 'Enter') openWealth(key, it); } : null },
+  return h('div', { class: 'item' + (cdef ? ' acc' : '') + (ed || pick || lk || lb ? ' clk' : ''), style: cdef ? { '--acc': cdef.color } : null, role: ed || pick || lk || lb ? 'button' : null, tabindex: ed || pick || lk || lb ? 0 : null, onclick: pick || (it.ledger && it.src ? () => { location.hash = '#/ledger/' + it.src.uid; } : lb ? () => { location.hash = '#/loan/' + encodeURIComponent(it.src.name); } : ed ? () => openWealth(key, it) : null), onkeydown: pick ? e => { if (e.key === 'Enter') pick(); } : ed ? e => { if (e.key === 'Enter') openWealth(key, it); } : null },
     it.excluded ? h('div', { class: 'excl' }, 'Not in Net Worth') : null,
     h('div', { class: 'irow' }, h('div', { class: 'iname' }, cdef ? h('img', { class: 'iill', src: 'icons/ill/' + cdef.ill + '.svg', alt: '', width: 36, height: 36 }) : null, it.name, wPill(it.src)), h('div', { class: 'ival' }, money(it.value))),
     it.sub ? h('div', { class: 'isub' }, it.sub) : null,
@@ -726,13 +738,14 @@ async function syncMarket(manual) {
 function autoPricesOnLogin() { const c = priceCfg(); if (c.goldKey && c.metalDay !== todayKey() && canEdit()) syncMetals(true); }
 function openPriceSettings() {
   sheetForm('Live prices', api => {
-    const c = priceCfg(), relay = h('input', { type: 'url', value: c.relay || '', placeholder: 'https://arthik-relay.yourname.workers.dev', autocomplete: 'off', 'aria-label': 'Price relay address' }), key = h('input', { type: 'password', value: c.goldKey || '', placeholder: 'GoldAPI.io key (for gold & silver)', autocomplete: 'off', 'aria-label': 'GoldAPI key' });
+    const c = priceCfg(), relay = h('input', { type: 'url', value: c.relay || '', placeholder: 'https://arthik-relay.yourname.workers.dev', autocomplete: 'off', 'aria-label': 'Price relay address' }), key = h('input', { type: 'password', value: c.goldKey || '', placeholder: 'GoldAPI.io key (for gold & silver)', autocomplete: 'off', 'aria-label': 'GoldAPI key' }), aik = h('input', { type: 'password', value: c.aiKey || '', placeholder: 'Gemini key (optional, free)', autocomplete: 'off', 'aria-label': 'Anthropic API key' });
     const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save');
     save.onclick = () => { const rv = relay.value.trim(); if (rv && !/^https:\/\//i.test(rv)) return api.fail('The relay address must start with https://');
-      api.run(save, 'Saving…', () => mutate(d => { d.priceSettings = { ...(d.priceSettings || {}), relay: rv.replace(/\/+$/, ''), goldKey: key.value.trim() }; })).then(ok => ok && toast('Saved ✓')); };
+      api.run(save, 'Saving…', () => mutate(d => { d.priceSettings = { ...(d.priceSettings || {}), relay: rv.replace(/\/+$/, ''), goldKey: key.value.trim(), aiKey: aik.value.trim() }; })).then(ok => ok && toast('Saved ✓')); };
     return h('div', null,
       h('p', { class: 'small' }, 'Stocks, ETFs and mutual funds use free Yahoo and AMFI data; gold and silver use GoldAPI.io (your own free key). Browsers block these sites, so a tiny free “price relay” is needed — the setup code is in the file relay-worker.js in this app’s zip.'),
       h('div', { class: 'flbl' }, 'Price relay address'), relay, h('div', { class: 'flbl' }, 'GoldAPI key (stored encrypted in your data file)'), key,
+      h('div', { class: 'flbl' }, 'Free Gemini key for AI help: Performance summary and voice entry (optional, stored encrypted in your data file). Get it free at aistudio.google.com/apikey'), aik, h('p', { class: 'small' }, 'The AI summary sends only fund and share names and their percentage returns to Google Gemini, never amounts or quantities. Voice entry sends only your sentence and your category and account names. The free plan has daily limits, and Google may use free-plan prompts to improve its products, so keep the sentences about everyday spending.'),
       h('p', { class: 'small' }, c.metalAt ? 'Gold & silver last updated ' + new Date(c.metalAt).toLocaleString('en-IN') + '. They refresh once a day on your first sign-in.' : 'Gold & silver refresh once a day on your first sign-in, once a key is saved.'),
       h('div', { class: 'actions' }, save, h('button', { type: 'button', class: 'btn', onclick: async e => { const b = e.currentTarget; b.textContent = 'Testing…'; try { const p = await testRelay(relay.value.trim().replace(/\/+$/, '')); toast('Relay works ✓ (TCS ₹' + p + ')'); } catch (er) { toast(er.message, true); } b.textContent = 'Test relay'; } }, 'Test relay'), h('button', { type: 'button', class: 'btn', onclick: () => { api.close(); syncMetals(false); } }, 'Sync gold & silver now'), h('button', { type: 'button', class: 'btn', onclick: () => { api.close(); syncMarket(true); } }, 'Refresh stocks & funds now')));
   });
@@ -753,7 +766,7 @@ function pageInvest() {
   const tab = (label, on, fn, n) => h('button', { type: 'button', class: 'chip2' + (on ? ' on' : ''), onclick: () => { fn(); route(); } }, label, n != null ? h('span', { class: 'cnt' }, ' ' + n) : null);
   if (canEdit() && !priceBusy && Date.now() - marketAt > 5 * 60000 && all.length) setTimeout(() => syncMarket(false), 50);
   return h('div', null, backLink('#/dashboard', 'Home'), bookHeader('Investments', 'Mutual funds, stocks, SGB, ETF and bonds'), syncLine('market'),
-    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 8px' } }, h('button', { class: 'btn', onclick: () => syncMarket(true) }, '🔄 Refresh prices'), h('button', { class: 'link', onclick: openPriceSettings }, 'Price settings')) : null, priceHint ? h('p', { class: 'small' }, priceHint) : null,
+    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 8px' } }, h('button', { class: 'btn', onclick: () => syncMarket(true) }, '🔄 Refresh prices'), h('a', { class: 'btn', href: '#/perf' }, '📈 Performance'), h('button', { class: 'link', onclick: openPriceSettings }, 'Price settings')) : null, priceHint ? h('p', { class: 'small' }, priceHint) : null,
     h('section', null, h('div', { class: 'lbl' }, 'Value' + (invBroker ? ' · ' + (invBroker === '-' ? 'not linked' : acctLabel(invBroker)) : '') + (invKind ? ' · ' + KIND_NAME[invKind] : '')), h('div', { class: 'big2' }, money(val)),
       h('div', { class: 'isub' }, 'Invested ' + money(cost) + (gain === null ? '' : ' · ' + (val >= cost ? 'Gain ' : 'Loss ') + money(Math.abs(val - cost)) + ' (' + pct(gain) + ')'))),
     canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: () => openUpload() }, 'Upload broker statement'),
@@ -964,7 +977,7 @@ function openUpload() {
 
 const isCard = l => String(l.src && l.src.liabilityType || '').toLowerCase().replace(/[^a-z]/g, '') === 'creditcard';
 let liabKind = '';
-const liabKindOf = l => isCard(l) ? 'CARD' : l.kind === 'Loan' ? 'LOAN' : 'OTHER';
+const liabKindOf = l => l.ledger ? 'LEDGER' : isCard(l) ? 'CARD' : l.kind === 'Loan' ? 'LOAN' : 'OTHER';
 function openAddLiability() {
   sheetForm('Add liability', api => h('div', null, h('div', { class: 'flbl' }, 'What is it?'),
     h('div', { class: 'stack' },
@@ -973,24 +986,346 @@ function openAddLiability() {
       h('button', { type: 'button', class: 'btn big', onclick: () => { api.close(); openWealth('liability', null, { liabilityType: 'PERSONAL_LOAN' }); } }, 'Other money I owe')),
     h('p', { class: 'small' }, 'A bank loan gets a full EMI schedule you can tick off. A credit card tracks the bill and its pay-by date. Other money is a single amount you owe, with an optional pay-by date or your own EMI.')));
 }
-let duesTab = 'owed';
-function duesAdd() { if (duesTab === 'owed') return openWealth('receivable', null); if (duesTab === 'loan') return openWealth('loan', null); if (duesTab === 'card') return openWealth('card', null); return openWealth('liability', null, { liabilityType: 'PERSONAL_LOAN' }); }
+let duesTab = 'ledger';
+function duesAdd() { if (duesTab === 'ledger') return openLedgerAccount(null); if (duesTab === 'loan') return openWealth('loan', null); return openWealth('card', null); }
+const liveLedger = book => (book.wealthLedger || []).filter(x => !x.isArchived);
+const gotOwe = bal => bal > 0 ? 'You will get ' + money(bal) : bal < 0 ? 'You owe ' + money(-bal) : 'Settled';
+const balCls = bal => bal > 0 ? 'ldg-get' : bal < 0 ? 'ldg-owe' : 'ldg-zero';
+// older records that are not in a ledger yet: money lent, and "Others" dues without an EMI
+function oldDues(c) {
+  const recv = ((c.byKey.receivable && c.byKey.receivable.items) || []).filter(i => !i.ledger && !i.excluded);
+  const oth = c.liabilities.filter(l => liabKindOf(l) === 'OTHER' && !(l.src && l.src.emiAmount > 0) && !l.excluded);
+  return { recv, oth };
+}
 function pageDues() {
-  const c = computed(), all = c.liabilities, rc = (c.byKey.receivable && c.byKey.receivable.items) || [];
+  const c = computed(), book = currentBook(), all = c.liabilities, rc = (c.byKey.receivable && c.byKey.receivable.items) || [];
   const total = all.reduce((a, l) => a + (+l.value || 0), 0), recTotal = rc.reduce((a, r) => a + (+r.value || 0), 0), net = recTotal - total;
-  const tabs = [['owed', 'Owed to me', rc, 'recv'], ['loan', 'I owe · Bank & EMI', all.filter(l => liabKindOf(l) === 'LOAN'), 'loan'], ['card', 'I owe · Credit cards', all.filter(l => liabKindOf(l) === 'CARD'), 'card'], ['other', 'I owe · Others', all.filter(l => liabKindOf(l) === 'OTHER'), 'other']];
-  if (!tabs.some(t => t[0] === duesTab)) duesTab = 'owed';
-  const cur = tabs.find(t => t[0] === duesTab), list = cur[2], sum = list.reduce((a, x) => a + (+x.value || 0), 0);
-  const addLabel = { owed: '+ Add money lent', loan: '+ Add bank loan', card: '+ Add credit card', other: '+ Add what I owe' }[duesTab];
-  const tab = ([k, l, items]) => h('button', { type: 'button', class: 'chip2' + (k === duesTab ? ' on' : ''), onclick: () => { duesTab = k; route(); } }, l, h('span', { class: 'cnt' }, ' ' + items.length));
+  const accts = liveLedger(book), old = oldDues(c), oldAll = rc.filter(i => !i.ledger).concat(all.filter(l => liabKindOf(l) === 'OTHER' && !(l.src && l.src.emiAmount > 0)));
+  const loans = all.filter(l => liabKindOf(l) === 'LOAN' || (liabKindOf(l) === 'OTHER' && l.src && l.src.emiAmount > 0)), cards = all.filter(l => liabKindOf(l) === 'CARD');
+  const tabs = [['ledger', 'Ledger', accts.length + oldAll.length], ['loan', 'Loans (EMI)', loans.length], ['card', 'Credit cards', cards.length]];
+  if (!tabs.some(t => t[0] === duesTab)) duesTab = 'ledger';
+  const addLabel = { ledger: '+ New ledger account', loan: '+ Add bank loan', card: '+ Add credit card' }[duesTab];
+  const tab = ([k, l, n]) => h('button', { type: 'button', class: 'chip2' + (k === duesTab ? ' on' : ''), onclick: () => { duesTab = k; route(); } }, l, h('span', { class: 'cnt' }, ' ' + n));
+  let body;
+  if (duesTab === 'ledger') {
+    const get = accts.reduce((a, x) => a + Math.max(0, ledgerBal(x)), 0) + oldAll.filter(i => rc.includes(i)).reduce((a, i) => a + (+i.value || 0), 0), owe = accts.reduce((a, x) => a + Math.max(0, -ledgerBal(x)), 0) + oldAll.filter(i => !rc.includes(i)).reduce((a, i) => a + (+i.value || 0), 0);
+    const sorted = accts.slice().sort((x, y) => Math.abs(ledgerBal(y)) - Math.abs(ledgerBal(x)));
+    body = [h('section', { class: 'ldgsum' }, h('div', null, h('div', { class: 'lbl' }, 'You will get'), h('div', { class: 'big2 ldg-get' }, money(get))), h('div', null, h('div', { class: 'lbl' }, 'You owe'), h('div', { class: 'big2 ldg-owe' }, money(owe)))),
+      canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: duesAdd }, addLabel)) : null,
+      sorted.length ? h('div', { class: 'list' }, sorted.map(ledgerCard)) : h('p', { class: 'empty' }, 'No ledger account yet. Open one for each person you lend to or borrow from, then add “I gave” and “I got” entries.'),
+      oldAll.length ? h('section', { class: 'card oldrec' }, h('div', { class: 'irow' }, h('h3', null, 'Older records (not in a ledger yet)'), canEdit() && (old.recv.length + old.oth.length) ? h('button', { class: 'btn', onclick: openLedgerConvert }, 'Convert to ledger') : null),
+        h('p', { class: 'small' }, 'These are your earlier “money lent” and “Others” entries. Convert them to see each person in one simple account. You see a preview first and nothing changes until you confirm.'),
+        h('div', { class: 'list' }, oldAll.map(it => itemCard({ ...it, sub: (it.kind === 'Liability' ? 'I owe · ' : 'Money lent · ') + (it.sub || '') }, it.key === 'receivable' ? 'receivable' : it.key)))) : null];
+  } else {
+    const list = duesTab === 'loan' ? loans : cards, sum = list.reduce((a, x) => a + (+x.value || 0), 0);
+    body = [h('section', null, h('div', { class: 'lbl' }, (duesTab === 'loan' ? 'Loans (EMI)' : 'Credit cards') + ' · total I owe'), h('div', { class: 'big2' }, money(sum))),
+      canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: duesAdd }, addLabel)) : null,
+      list.length > 1 ? sortBar() : null,
+      list.length ? h('div', { class: 'list' }, sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, 'Nothing here.')];
+  }
   return h('div', null, backLink('#/dashboard', 'Home'), bookHeader('Dues', 'What is owed to me and what I owe'),
     h('section', { class: 'duesnet' }, h('div', { class: 'lbl' }, net >= 0 ? 'Net position · you are owed more' : 'Net position · you owe more'), h('div', { class: 'big2' }, (net < 0 ? '−' : '') + money(Math.abs(net))),
       h('div', { class: 'hsub' }, h('span', null, 'Owed to me ', h('b', null, money(recTotal))), h('span', null, 'I owe ', h('b', null, money(total))))),
-    h('div', { class: 'tabrow', role: 'tablist', 'aria-label': 'Dues' }, tabs.map(tab)),
-    h('section', null, h('div', { class: 'lbl' }, cur[1] + ' · total'), h('div', { class: 'big2' }, money(sum))),
-    canEdit() ? h('div', { class: 'row', style: { margin: '0 0 12px' } }, h('button', { class: 'btn primary', onclick: duesAdd }, addLabel)) : null,
-    list.length > 1 ? sortBar() : null,
-    list.length ? h('div', { class: 'list' }, duesTab === 'owed' ? rc.map(r => itemCard(r, 'receivable')) : sortItems(list).map(l => itemCard({ ...l, sub: (l.kind === 'Loan' ? 'Loan · ' : '') + (l.sub || '') }, isCard(l) ? 'card' : l.key))) : h('p', { class: 'empty' }, duesTab === 'owed' ? 'Nobody owes you.' : 'Nothing here.'));
+    h('div', { class: 'tabrow', role: 'tablist', 'aria-label': 'Dues' }, tabs.map(tab)), body);
+}
+function ledgerCard(a) {
+  const bal = ledgerBal(a), es = a.entries || [], last = es.reduce((m, e) => Math.max(m, e.date || 0), 0);
+  return h('a', { class: 'item acc clk ldgcard', href: '#/ledger/' + a.uid, style: { '--acc': bal < 0 ? '#dc2626' : '#22C55E' } },
+    h('div', { class: 'irow' }, h('div', { class: 'iname' }, a.name), h('div', { class: 'ival ' + balCls(bal) }, bal === 0 ? 'Settled' : money(Math.abs(bal)))),
+    h('div', { class: 'isub' }, bal > 0 ? 'You will get' : bal < 0 ? 'You owe' : 'Nothing pending', a.note ? ' · ' + a.note : ''),
+    h('div', { class: 'iline dim' }, es.length + ' entr' + (es.length === 1 ? 'y' : 'ies') + (last ? ' · last ' + fmtDate(last) : '')));
+}
+function pageLedger(uid) {
+  const book = currentBook(), a = liveLedger(book).find(x => x.uid === uid);
+  if (!a) return h('div', null, backLink('#/dues', 'Dues'), h('p', { class: 'empty' }, 'This account was not found. It may have been deleted.'));
+  const es = (a.entries || []).slice().sort((x, y) => (x.date || 0) - (y.date || 0)), bal = ledgerBal(a); let run = 0;
+  const rows = es.map(e => { run += (e.dir === 'GAVE' ? 1 : -1) * (+e.amount || 0); return { e, run: Math.round(run * 100) / 100 }; }).reverse();
+  return h('div', null, backLink('#/dues', 'Dues'), bookHeader(a.name, 'Ledger account'),
+    h('section', { class: 'duesnet ' + balCls(bal) }, h('div', { class: 'lbl' }, bal > 0 ? 'You will get' : bal < 0 ? 'You owe' : 'All settled'), h('div', { class: 'big2' }, money(Math.abs(bal))), a.note ? h('div', { class: 'hsub' }, h('span', null, a.note)) : null),
+    canEdit() ? h('div', { class: 'ldgbtns' },
+      h('button', { class: 'btn ldgbtn gave', onclick: () => openLedgerEntry(a.uid, 'GAVE', null) }, h('b', null, 'I gave'), h('small', null, 'Debit · money went out')),
+      h('button', { class: 'btn ldgbtn got', onclick: () => openLedgerEntry(a.uid, 'GOT', null) }, h('b', null, 'I got'), h('small', null, 'Credit · money came in'))) : null,
+    canEdit() ? h('div', { class: 'row', style: { margin: '8px 0' } }, h('button', { class: 'btn ghost', onclick: () => openLedgerAccount(a) }, '✎ Edit name or delete')) : null,
+    rows.length ? h('div', { class: 'list' }, rows.map(({ e, run: r }) => h('div', { class: 'item' + (canEdit() ? ' clk' : ''), role: canEdit() ? 'button' : null, tabindex: canEdit() ? 0 : null, onclick: canEdit() ? () => openLedgerEntry(a.uid, e.dir, e) : null },
+      h('div', { class: 'irow' }, h('div', { class: 'iname' }, (e.dir === 'GAVE' ? 'I gave' : 'I got') + ' · ' + fmtDate(e.date)), h('div', { class: 'ival ' + (e.dir === 'GAVE' ? 'ldg-owe' : 'ldg-get') }, (e.dir === 'GAVE' ? '' : '') + money(e.amount))),
+      e.note ? h('div', { class: 'isub' }, e.note) : null, h('div', { class: 'iline dim' }, 'Balance after this: ' + gotOwe(r))))) : h('p', { class: 'empty' }, 'No entries yet. Use “I gave” when you hand over money, “I got” when money comes to you.'));
+}
+function openLedgerEntry(uid, dir0, e0) {
+  const st = { dir: dir0, amt: e0 ? String(e0.amount) : '', date: dstr(e0 ? e0.date : Date.now()), note: e0 ? e0.note || '' : '' };
+  sheetForm(e0 ? 'Edit entry' : dir0 === 'GAVE' ? 'I gave' : 'I got', api => {
+    const amt = h('input', { type: 'text', inputmode: 'decimal', value: st.amt, placeholder: '₹ amount', 'aria-label': 'Amount', autocomplete: 'off', oninput: ev => { st.amt = ev.target.value.replace(/,/g, ''); } });
+    const dt = h('input', { type: 'date', value: st.date, 'aria-label': 'Date', onchange: ev => { st.date = ev.target.value; } });
+    const note = h('input', { type: 'text', value: st.note, maxlength: 120, placeholder: 'Note (optional)', 'aria-label': 'Note', oninput: ev => { st.note = ev.target.value; } });
+    const dirRow = e0 ? chipRow([['GAVE', 'I gave'], ['GOT', 'I got']], () => st.dir, v => { st.dir = v; }) : null;
+    const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save'), del = e0 ? h('button', { type: 'button', class: 'btn danger' }, 'Delete entry') : null;
+    save.onclick = () => { const v = Math.round(parseFloat(st.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter an amount above zero.'); if (!st.date) return api.fail('Pick a date.');
+      api.run(save, 'Saving…', () => mutateWealth(b => { const a = (b.wealthLedger || []).find(x => x.uid === uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.entries = a.entries || [];
+        const rec = { uid: e0 && e0.uid ? e0.uid : newUid(), dir: st.dir, amount: v, date: tsOf(st.date), note: st.note.trim() };
+        if (e0) { const i = a.entries.findIndex(x => x.uid === e0.uid); if (i < 0) throw new Error('This entry was not found any more.'); a.entries[i] = rec; } else a.entries.push(rec); })).then(ok => ok && toast('Saved ✓')); };
+    if (del) del.onclick = () => { if (!confirm('Delete this entry?')) return; api.run(del, 'Deleting…', () => mutateWealth(b => { const a = (b.wealthLedger || []).find(x => x.uid === uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.entries = (a.entries || []).filter(x => x.uid !== e0.uid); })).then(ok => ok && toast('Deleted')); };
+    return h('div', null, dirRow ? h('div', null, h('div', { class: 'flbl' }, 'Type'), dirRow) : h('p', { class: 'small' }, dir0 === 'GAVE' ? 'You handed over money (or paid for them). Their balance goes up.' : 'You received money (or they paid you back). Their balance goes down.'),
+      h('div', { class: 'flbl' }, 'Amount'), amt, h('div', { class: 'flbl' }, 'Date'), dt, h('div', { class: 'flbl' }, 'Note'), note, h('div', { class: 'actions' }, save, del));
+  });
+}
+function openLedgerAccount(a0) {
+  const book = currentBook(), st = { name: a0 ? a0.name : '', note: a0 ? a0.note || '' : '', open: '', dir: 'GAVE' };
+  sheetForm(a0 ? 'Edit account' : 'New ledger account', api => {
+    const name = h('input', { type: 'text', value: st.name, maxlength: 60, placeholder: 'e.g. Rahul', 'aria-label': 'Name', autocomplete: 'off', oninput: ev => { st.name = ev.target.value; } });
+    const note = h('input', { type: 'text', value: st.note, maxlength: 80, placeholder: 'Note (optional), e.g. friend, office', 'aria-label': 'Note', oninput: ev => { st.note = ev.target.value; } });
+    const op = h('input', { type: 'text', inputmode: 'decimal', placeholder: '₹ amount (optional)', 'aria-label': 'Opening amount', autocomplete: 'off', oninput: ev => { st.open = ev.target.value.replace(/,/g, ''); } });
+    const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save'), del = a0 ? h('button', { type: 'button', class: 'btn danger' }, 'Delete account') : null;
+    save.onclick = () => { const nm = st.name.trim().replace(/\s+/g, ' '); if (!nm) return api.fail('Type a name.');
+      if (liveLedger(book).some(x => x !== a0 && x.uid !== (a0 && a0.uid) && x.name.trim().toLowerCase() === nm.toLowerCase())) return api.fail('An account with this name already exists. Open it and add entries there.');
+      const ov = st.open ? Math.round(parseFloat(st.open) * 100) / 100 : 0; if (st.open && !(ov > 0)) return api.fail('The opening amount must be above zero, or leave it empty.');
+      const uid = a0 ? a0.uid : newUid();
+      api.run(save, 'Saving…', () => mutateWealth(b => { b.wealthLedger = b.wealthLedger || [];
+        if (a0) { const a = b.wealthLedger.find(x => x.uid === a0.uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.name = nm; a.note = st.note.trim(); }
+        else b.wealthLedger.push({ uid, name: nm, note: st.note.trim(), createdAt: Date.now(), isArchived: false, entries: ov > 0 ? [{ uid: newUid(), dir: st.dir, amount: ov, date: Date.now(), note: 'Opening balance' }] : [] }); }))
+        .then(ok => { if (ok) { toast('Saved ✓'); if (!a0) location.hash = '#/ledger/' + uid; } }); };
+    if (del) del.onclick = () => { if (!confirm('Delete this account? It moves to Recently deleted and you can bring it back.')) return; api.run(del, 'Deleting…', () => mutateWealth(b => { const a = (b.wealthLedger || []).find(x => x.uid === a0.uid && !x.isArchived); if (!a) throw new Error('This account was not found any more.'); a.isArchived = true; a.deletedAt = Date.now(); })).then(ok => { if (ok) { toast('Deleted'); location.hash = '#/dues'; } }); };
+    return h('div', null, h('div', { class: 'flbl' }, 'Name'), name, h('div', { class: 'flbl' }, 'Note'), note,
+      a0 ? null : h('div', null, h('div', { class: 'flbl' }, 'Already some balance? (optional)'), chipRow([['GAVE', 'They owe me'], ['GOT', 'I owe them']], () => st.dir, v => { st.dir = v; }), op),
+      h('div', { class: 'actions' }, save, del));
+  });
+}
+// ---- convert earlier "money lent" and "Others" dues into ledger accounts (preview first) ----
+function convertPlan(c) {
+  const old = oldDues(c), out = [], adj = (entries, target) => { const bal = ledgerBal({ entries }), d = Math.round((target - bal) * 100) / 100; if (Math.abs(d) >= 0.01) entries.push({ uid: newUid(), dir: d > 0 ? 'GAVE' : 'GOT', amount: Math.abs(d), date: Date.now(), note: 'Adjustment to match your earlier balance' }); return entries; };
+  old.recv.forEach(it => { const x = it.src, reps = x.repayments || [], repSum = reps.reduce((a, r) => a + (+r.amount || 0), 0), cur = +x.currentAmount || 0, lent = +x.originalAmount > 0 ? +x.originalAmount : cur + repSum, d0 = x.createdAt || x.lastUpdatedAt || Date.now();
+    const es = [{ uid: newUid(), dir: 'GAVE', amount: lent, date: d0, note: +x.originalAmount > 0 ? 'Amount lent' : 'Opening balance' }, ...reps.map(r => ({ uid: newUid(), dir: 'GOT', amount: +r.amount || 0, date: r.date || Date.now(), note: r.note || 'Repayment' })).filter(r => r.amount > 0)];
+    const note = [x.note, +x.monthlyInstallment > 0 ? 'instalment ' + money(x.monthlyInstallment) + '/month' : ''].filter(Boolean).join(' · ');
+    out.push({ side: 'recv', ref: x, name: x.personName, note, entries: adj(es, cur) }); });
+  old.oth.forEach(it => { const x = it.src, pays = x.payments || [], paySum = pays.reduce((a, r) => a + (+r.amount || 0), 0), cur = +x.outstandingBalance || 0, owed = +x.originalAmount > 0 ? +x.originalAmount : cur + paySum, d0 = x.createdAt || x.lastUpdatedAt || Date.now();
+    const es = [{ uid: newUid(), dir: 'GOT', amount: owed, date: d0, note: +x.originalAmount > 0 ? 'Amount owed' : 'Opening balance' }, ...pays.map(r => ({ uid: newUid(), dir: 'GAVE', amount: +r.amount || 0, date: r.date || Date.now(), note: r.note || 'Payment' })).filter(r => r.amount > 0)];
+    const note = [liabLabel0(x), +x.monthlyInstallment > 0 ? 'instalment ' + money(x.monthlyInstallment) + '/month' : ''].filter(Boolean).join(' · ');
+    out.push({ side: 'liab', ref: x, name: x.name, note, entries: adj(es, -cur) }); });
+  return out;
+}
+const liabLabel0 = x => (LIAB_T.find(t => t[0] === x.liabilityType) || [0, ''])[1];
+function openLedgerConvert() {
+  const c = computed(), plan = convertPlan(c); if (!plan.length) return toast('Nothing to convert.');
+  const groups = new Map(); plan.forEach(p => { const k = p.name.trim().toLowerCase(), g = groups.get(k) || { name: p.name.trim(), items: [], entries: [], note: '' }; g.items.push(p); g.entries.push(...p.entries); g.note = g.note || p.note; groups.set(k, g); });
+  const existing = n => liveLedger(currentBook()).find(x => x.name.trim().toLowerCase() === n.toLowerCase());
+  sheetForm('Convert to ledger', api => h('div', null,
+    h('p', { class: 'small' }, 'Each person below becomes one ledger account with the old amounts as entries. Your Net Worth does not change. If a person both owes you and is owed by you, the two are joined into one balance. The old records go to Recently deleted, so you can bring them back.'),
+    h('div', { class: 'okbox' }, [...groups.values()].map(g => { const bal = ledgerBal({ entries: g.entries }), ex = existing(g.name); return h('div', { class: 'irow', style: { margin: '4px 0' } }, h('div', null, h('b', null, g.name), h('div', { class: 'small' }, g.entries.length + (g.entries.length === 1 ? ' entry' : ' entries') + (g.items.length > 1 ? ' · lent and owed joined' : '') + (ex ? ' · added to your existing account' : ''))), h('div', { class: 'ival ' + balCls(bal) }, gotOwe(bal))); })),
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary big', onclick: ev => api.run(ev.currentTarget, 'Converting…', () => mutateWealth(b => { b.wealthLedger = b.wealthLedger || [];
+      groups.forEach(g => { let a = b.wealthLedger.find(x => !x.isArchived && x.name.trim().toLowerCase() === g.name.toLowerCase());
+        if (!a) { a = { uid: newUid(), name: g.name, note: g.note || '', createdAt: Date.now(), isArchived: false, entries: [] }; b.wealthLedger.push(a); } a.entries = (a.entries || []).concat(g.entries);
+        g.items.forEach(p => { const arr = p.side === 'recv' ? b.wealthReceivables : b.liabilities, key = p.side === 'recv' ? 'personName' : 'name';
+          const o = (arr || []).find(x => !x.isArchived && ((p.ref.uid && x.uid === p.ref.uid) || (!p.ref.uid && x[key] === p.ref[key]))); if (!o) throw new Error('An older record changed meanwhile. Open Dues again and retry.'); o.isArchived = true; o.deletedAt = Date.now(); o.convertedToLedger = a.uid; }); });
+    })).then(ok => ok && toast(groups.size + ' account' + (groups.size > 1 ? 's' : '') + ' created ✓')) }, 'Confirm and convert'))));
+}
+
+// ---------- Loan book: one page per EMI loan (statement, rate changes, prepayment, fees, bank-statement match) ----------
+const loanOf = (book, arg) => { let nm = arg; try { nm = decodeURIComponent(arg || ''); } catch { /* keep as is */ } return (book.loans || []).find(x => !x.isArchived && x.name === nm); };
+function loanStats(l) {
+  const pays = (l.payments || []).slice().sort((a, b) => a.installmentNumber - b.installmentNumber || (b.isPrepayment ? 1 : 0) - (a.isPrepayment ? 1 : 0)), paid = pays.filter(p => p.isPaid && !p.isPrepayment), pre = pays.filter(p => p.isPrepayment), unpaid = pays.filter(p => !p.isPaid && !p.isPrepayment);
+  const sm = (a, f) => a.reduce((x, p) => x + (+p[f] || 0), 0), next = unpaid[0], rh = l.rateHistory || [];
+  return { pays, paid, pre, unpaid, next, paidAmt: sm(paid, 'emiAmount'), preAmt: sm(pre, 'emiAmount'), interestPaid: sm(paid, 'interestComponent'), principalRepaid: sm(paid, 'principalComponent') + sm(pre, 'principalComponent'),
+    outstanding: next ? next.openingBalance : 0, interestLeft: sm(unpaid, 'interestComponent'), nEmis: paid.length + unpaid.length, end: pays.length ? pays[pays.length - 1].dueDate : null,
+    prevRate: rh.length ? rh[rh.length - 1].old : null, feeTotal: sm(l.fees || [], 'amount') };
+}
+let loanShowAll = false;
+function pageLoan(arg) {
+  const book = currentBook(), l = loanOf(book, arg);
+  if (!l) return h('div', null, backLink('#/dues', 'Dues'), h('p', { class: 'empty' }, 'This loan was not found. It may have been deleted.'));
+  const S0 = loanStats(l), rate = +l.annualInterestRatePercent || 0, ed = canEdit(), cell = (k, v, cls) => h('div', { class: 'lcell' }, h('div', { class: 'k' }, k), h('div', { class: 'v' + (cls ? ' ' + cls : '') }, v));
+  const rows = loanShowAll ? S0.pays : S0.pays.filter(p => p.isPrepayment ? false : !p.isPaid).slice(0, 6).concat([]);
+  const lastPaid = S0.paid.slice(-1);
+  const shown = loanShowAll ? S0.pays : [...lastPaid, ...S0.unpaid.slice(0, 6)];
+  const events = [...S0.pre.map(p => ({ at: p.paidDate || p.dueDate, t: 'Part prepayment ' + money(p.emiAmount), s: p.prepaymentReduceTenure ? 'EMI kept, fewer months' : 'Same months, lower EMI' })),
+    ...(l.rateHistory || []).map(r => ({ at: r.date, t: 'Rate changed ' + r.old + '% → ' + r.rate + '%', s: r.keep === 'tenure' ? 'Months kept, EMI changed' : 'EMI kept, months changed' })),
+    ...(l.fees || []).map(f => ({ at: f.date, t: (f.note || 'Fee / penalty') + ' ' + money(f.amount), s: 'Fee, not part of the loan balance', fee: f })),
+    ...(l.corrections || []).map(c => ({ at: c.date, t: 'Matched with bank statement', s: 'Outstanding ' + money(c.was) + ' → ' + money(c.now) }))].sort((a, b) => (b.at || 0) - (a.at || 0));
+  const statementRow = p => { const due = !p.isPaid && !p.isPrepayment && S0.next === p;
+    return h('div', { class: 'lrow' + (p.isPaid ? ' paid' : '') + (due ? ' next' : '') },
+      h('div', { class: 'irow' }, h('div', { class: 'iname' }, p.isPrepayment ? 'Prepayment' : 'EMI ' + p.installmentNumber, ' · ', fmtDate(p.isPaid && p.paidDate ? p.paidDate : p.dueDate)), h('div', { class: 'ival' }, money(p.emiAmount))),
+      p.isPrepayment ? h('div', { class: 'iline' }, 'Principal ' + money(p.principalComponent) + ' · Balance after ' + money(p.closingBalance)) : h('div', { class: 'iline' }, 'Opening ' + money(p.openingBalance) + ' · Interest ' + money(p.interestComponent)),
+      p.isPrepayment ? null : h('div', { class: 'iline' }, 'Principal ' + money(p.principalComponent) + ' · Closing ' + money(p.closingBalance)),
+      !p.isPrepayment ? h('div', { class: 'lact' }, p.isPaid ? h('span', { class: 'ttag' }, 'Paid ✓') : h('span', { class: 'ttag warn' }, due ? 'Next due' : 'Upcoming'),
+        ed && (p.isPaid || due) ? h('button', { type: 'button', class: 'btn ' + (p.isPaid ? 'ghost' : ''), onclick: () => loanToggle(l.name, p.installmentNumber, !p.isPaid) }, p.isPaid ? 'Undo' : 'Mark paid') : null) : null); };
+  return h('div', null, backLink('#/dues', 'Dues'), bookHeader(l.name, (l.lenderName ? l.lenderName + ' · ' : '') + 'Loan book'),
+    h('section', { class: 'duesnet' }, h('div', { class: 'lbl' }, 'Outstanding principal'), h('div', { class: 'big2' }, money(S0.outstanding)),
+      h('div', { class: 'hsub' }, h('span', null, 'Interest rate ', h('b', null, rate + '%' + (S0.prevRate != null ? ' (was ' + S0.prevRate + '%)' : ''))), h('span', null, S0.next ? 'EMI ' : 'Loan ', h('b', null, S0.next ? money(S0.next.emiAmount) : 'closed')))),
+    h('div', { class: 'lgrid' }, cell('Loan amount paid out', money(l.principal)), cell('Started', fmtDate(l.startDate)),
+      cell('EMIs paid', S0.paid.length + ' of ' + S0.nEmis + ' · ' + money(S0.paidAmt)), cell('Months left', String(S0.unpaid.length)),
+      cell('Interest paid so far', money(S0.interestPaid)), cell('Principal repaid', money(S0.principalRepaid)),
+      cell('This month’s interest', S0.next ? money(S0.next.interestComponent) : '—'), cell('Interest still to pay', money(S0.interestLeft)),
+      cell('Ends around', S0.end ? fmtDate(S0.end) : '—'), cell('Prepaid so far', money(S0.preAmt)), ...(S0.feeTotal > 0 ? [cell('Fees and penalties', money(S0.feeTotal))] : [])),
+    ed ? h('div', { class: 'lactions' }, S0.next ? h('button', { class: 'btn primary', onclick: () => loanToggle(l.name, S0.next.installmentNumber, true) }, 'Mark EMI ' + S0.next.installmentNumber + ' paid') : null,
+      h('button', { class: 'btn', onclick: () => openLoanRate(l) }, 'Rate changed'), h('button', { class: 'btn', onclick: () => openLoanPrepay(l) }, 'Part prepayment'),
+      h('button', { class: 'btn', onclick: () => openLoanFee(l) }, 'Fee / penalty'), h('button', { class: 'btn', onclick: () => openLoanMatch(l) }, 'Match bank statement'), h('button', { class: 'btn ghost', onclick: () => openWealth('loan', { src: l }) }, '✎ Loan details')) : null,
+    h('div', { class: 'lbl', style: { marginTop: '14px' } }, 'Monthly statement'),
+    h('div', { class: 'list' }, shown.map(statementRow)),
+    S0.pays.length > shown.length || loanShowAll ? h('button', { class: 'link', type: 'button', onclick: () => { loanShowAll = !loanShowAll; route(); } }, loanShowAll ? 'Show fewer' : 'Show all ' + S0.pays.length + ' rows') : null,
+    events.length ? h('div', null, h('div', { class: 'lbl', style: { marginTop: '14px' } }, 'Changes and extra payments'), h('div', { class: 'list' }, events.map(ev => h('div', { class: 'item' + (ev.fee && ed ? ' clk' : ''), onclick: ev.fee && ed ? () => openLoanFee(l, ev.fee) : null }, h('div', { class: 'iname' }, ev.t), h('div', { class: 'isub' }, ev.s), ev.at ? h('div', { class: 'iline dim' }, fmtDate(ev.at)) : null)))) : null,
+    h('p', { class: 'small' }, 'Banks charge interest on actual days, so the app can differ a little from your bank. Use “Match bank statement” to correct it.'));
+}
+const loanMut = (name, fn) => mutateWealth(b => { const l = (b.loans || []).find(x => !x.isArchived && x.name === name); if (!l) throw new Error('This loan was not found any more.'); fn(l); });
+async function loanToggle(name, n, paid) { try { await loanMut(name, l => { const p = (l.payments || []).find(x => x.installmentNumber === n && !x.isPrepayment); if (!p) throw new Error('That EMI was not found.'); p.isPaid = paid; p.paidDate = paid ? Date.now() : null; }); toast(paid ? 'EMI marked paid ✓' : 'Undone'); route(); } catch (e) { toast(e.message + ' Nothing was changed.', true); } }
+const numIn = (ph, label, get, set) => h('input', { type: 'text', inputmode: 'decimal', value: get(), placeholder: ph, 'aria-label': label, autocomplete: 'off', oninput: ev => { set(ev.target.value.replace(/,/g, '')); } });
+function openLoanRate(l) {
+  const S0 = loanStats(l), st = { rate: '', keep: 'emi', date: dstr(Date.now()) }; if (!S0.next) return toast('This loan has no unpaid EMI left.', true);
+  sheetForm('Interest rate changed', api => {
+    const prev = h('div'), save = h('button', { type: 'button', class: 'btn primary big' }, 'Apply'); let res = null;
+    const upd = () => { const nr = parseFloat(st.rate); res = nr >= 0 && st.rate !== '' ? loanReset(l.payments, { rate: nr, keep: st.keep }) : null; save.disabled = !res || !!res.error;
+      prev.replaceChildren(!st.rate ? h('p', { class: 'small' }, 'Enter the new rate to see the effect.') : res && res.error ? h('p', { class: 'err' }, res.error) : h('div', { class: 'okbox' }, st.keep === 'emi' ? h('b', null, 'EMI stays ' + money(S0.next.emiAmount) + ' · ' + res.months + ' months left instead of ' + res.monthsBefore) : h('b', null, 'New EMI ' + money(res.emi) + ' · ' + res.months + ' months left'),
+        h('div', { class: 'small' }, 'Interest still to pay: ' + money(res.interestLeftBefore) + ' → ' + money(res.interestLeftAfter)))); };
+    save.onclick = () => { if (!res || res.error) return; const nr = parseFloat(st.rate), old = +l.annualInterestRatePercent || 0;
+      api.run(save, 'Saving…', () => loanMut(l.name, x => { x.payments = res.payments; x.annualInterestRatePercent = nr; x.emiAmount = Math.round(res.emi); x.rateHistory = (x.rateHistory || []).concat([{ uid: newUid(), date: tsOf(st.date), rate: nr, old, keep: st.keep }]); })).then(ok => ok && toast('Rate updated ✓')); };
+    upd();
+    return h('div', null, h('p', { class: 'small' }, 'Current rate ' + (+l.annualInterestRatePercent || 0) + '% a year. The new rate starts from the next unpaid EMI (' + fmtDate(S0.next.dueDate) + ').'),
+      h('div', { class: 'flbl' }, 'New rate (% per year)'), numIn('e.g. 8.75', 'New rate', () => st.rate, v => { st.rate = v; upd(); }),
+      h('div', { class: 'flbl' }, 'Changed on'), h('input', { type: 'date', value: st.date, 'aria-label': 'Changed on', onchange: ev => { st.date = ev.target.value; } }),
+      h('div', { class: 'flbl' }, 'What does your bank do?'), chipRow([['emi', 'Keep EMI, months change'], ['tenure', 'Keep months, EMI changes']], () => st.keep, v => { st.keep = v; upd(); }), prev, h('div', { class: 'actions' }, save));
+  });
+}
+function openLoanPrepay(l) {
+  const S0 = loanStats(l), st = { amt: '', date: dstr(Date.now()), reduce: true }; if (!S0.next) return toast('This loan has no unpaid EMI left.', true);
+  sheetForm('Part prepayment', api => {
+    const prev = h('div'), save = h('button', { type: 'button', class: 'btn primary big' }, 'Apply'); let res = null;
+    const upd = () => { const amt = parseFloat(st.amt), bal = S0.outstanding, ok = amt > 0 && amt <= bal + 0.5; res = amt > 0 ? loanPrepay(l.payments, amt, st.date ? tsOf(st.date) : Date.now(), st.reduce, +l.annualInterestRatePercent || 0) : null; save.disabled = !ok || !res;
+      prev.replaceChildren(!(amt > 0) ? h('p', { class: 'small' }, 'Outstanding principal now ' + money(bal) + '.') : amt > bal + 0.5 ? h('p', { class: 'err' }, 'That is more than the outstanding ' + money(bal) + '.') : h('div', { class: 'okbox' }, res.closes ? h('b', null, 'This closes the loan.') : h('b', null, st.reduce ? 'Same EMI ' + money(res.firstEmi) + ' · ' + res.months + ' months left instead of ' + res.monthsBefore : 'New EMI ' + money(res.firstEmi) + ' · ' + res.months + ' months'), h('div', { class: 'small' }, 'Interest still to pay: ' + money(res.interestLeftBefore) + ' → ' + money(res.interestLeftAfter) + ' · you save ' + money(res.saved)))); };
+    save.onclick = () => { if (!res) return; api.run(save, 'Saving…', () => loanMut(l.name, x => { x.payments = res.payments; if (res.firstEmi) x.emiAmount = Math.round(res.firstEmi); })).then(ok => ok && toast('Prepayment saved ✓')); }; upd();
+    return h('div', null, h('div', { class: 'flbl' }, 'Extra amount paid'), numIn('₹ amount', 'Prepayment amount', () => st.amt, v => { st.amt = v; upd(); }), h('div', { class: 'flbl' }, 'Date'), h('input', { type: 'date', value: st.date, 'aria-label': 'Date', onchange: ev => { st.date = ev.target.value; upd(); } }),
+      h('div', { class: 'flbl' }, 'After this payment'), chipRow([[true, 'Shorter tenure'], [false, 'Lower EMI']], () => st.reduce, v => { st.reduce = v; upd(); }), prev, h('div', { class: 'actions' }, save));
+  });
+}
+function openLoanFee(l, f0) {
+  const st = { amt: f0 ? String(f0.amount) : '', date: dstr(f0 ? f0.date : Date.now()), note: f0 ? f0.note || '' : '' };
+  sheetForm(f0 ? 'Edit fee' : 'Fee or penalty', api => {
+    const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save'), del = f0 ? h('button', { type: 'button', class: 'btn danger' }, 'Delete') : null;
+    save.onclick = () => { const v = Math.round(parseFloat(st.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter an amount above zero.'); if (!st.date) return api.fail('Pick a date.');
+      api.run(save, 'Saving…', () => loanMut(l.name, x => { x.fees = x.fees || []; const rec = { uid: f0 ? f0.uid : newUid(), date: tsOf(st.date), amount: v, note: st.note.trim() }; if (f0) { const i = x.fees.findIndex(y => y.uid === f0.uid); if (i < 0) throw new Error('This fee was not found any more.'); x.fees[i] = rec; } else x.fees.push(rec); })).then(ok => ok && toast('Saved ✓')); };
+    if (del) del.onclick = () => { if (!confirm('Delete this fee?')) return; api.run(del, 'Deleting…', () => loanMut(l.name, x => { x.fees = (x.fees || []).filter(y => y.uid !== f0.uid); })).then(ok => ok && toast('Deleted')); };
+    return h('div', null, h('p', { class: 'small' }, 'Processing fee, late fee, foreclosure charge and so on. It is kept in the history and the fee total. It does not change the loan balance.'),
+      h('div', { class: 'flbl' }, 'Amount'), numIn('₹ amount', 'Amount', () => st.amt, v => { st.amt = v; }), h('div', { class: 'flbl' }, 'Date'), h('input', { type: 'date', value: st.date, 'aria-label': 'Date', onchange: ev => { st.date = ev.target.value; } }),
+      h('div', { class: 'flbl' }, 'What was it for'), h('input', { type: 'text', value: st.note, maxlength: 80, placeholder: 'e.g. Late payment fee', 'aria-label': 'Note', oninput: ev => { st.note = ev.target.value; } }), h('div', { class: 'actions' }, save, del));
+  });
+}
+function openLoanMatch(l) {
+  const S0 = loanStats(l), st = { bal: '', emi: '', keep: 'emi' }; if (!S0.next) return toast('This loan has no unpaid EMI left.', true);
+  sheetForm('Match bank statement', api => {
+    const prev = h('div'), save = h('button', { type: 'button', class: 'btn primary big' }, 'Apply'); let res = null;
+    const upd = () => { const b = parseFloat(st.bal), e = parseFloat(st.emi); res = b > 0 ? loanReset(l.payments, { rate: +l.annualInterestRatePercent || 0, balance: b, keep: st.keep, emi: e > 0 ? e : 0 }) : null; save.disabled = !res || !!res.error;
+      prev.replaceChildren(!(b > 0) ? h('p', { class: 'small' }, 'The app thinks the outstanding principal is ' + money(S0.outstanding) + '.') : res && res.error ? h('p', { class: 'err' }, res.error) : h('div', { class: 'okbox' }, h('b', null, 'Outstanding ' + money(S0.outstanding) + ' → ' + money(b)), h('div', { class: 'small' }, 'EMI ' + money(res.emi) + ' · ' + res.months + ' months left (was ' + res.monthsBefore + ')'))); };
+    save.onclick = () => { if (!res || res.error) return; const b = parseFloat(st.bal);
+      api.run(save, 'Saving…', () => loanMut(l.name, x => { x.payments = res.payments; x.emiAmount = Math.round(res.emi); x.corrections = (x.corrections || []).concat([{ uid: newUid(), date: Date.now(), was: S0.outstanding, now: b }]); })).then(ok => ok && toast('Matched ✓')); }; upd();
+    return h('div', null, h('p', { class: 'small' }, 'Type what your bank statement shows. The schedule from the next EMI is rebuilt from it.'),
+      h('div', { class: 'flbl' }, 'Outstanding principal per bank'), numIn('₹ amount', 'Outstanding principal', () => st.bal, v => { st.bal = v; upd(); }),
+      h('div', { class: 'flbl' }, 'EMI per bank (optional)'), numIn('₹ amount, leave empty to keep ' + money(S0.next.emiAmount), 'EMI per bank', () => st.emi, v => { st.emi = v; upd(); }),
+      h('div', { class: 'flbl' }, 'Then'), chipRow([['emi', 'Keep EMI, months change'], ['tenure', 'Keep months, EMI changes']], () => st.keep, v => { st.keep = v; upd(); }), prev, h('div', { class: 'actions' }, save));
+  });
+}
+
+// ---------- performance check and ideas (past returns only; not advice) ----------
+const perf = { rows: null, bench: null, ideas: null, busy: '', msg: '', at: 0, ai: '', aiErr: '', aiBusy: false };
+const perfKey = () => 'arthik.perf.' + (currentBook() ? currentBook().name : '');
+const perfSaved = () => { try { return JSON.parse(localStorage.getItem(perfKey()) || 'null'); } catch { return null; } };
+async function runAi() {
+  if (perf.aiBusy || !perf.rows) return; perf.aiBusy = true; perf.aiErr = ''; route();
+  try { perf.ai = await aiSummary(priceCfg().aiKey, perf.rows, perf.bench); } catch (e) { perf.aiErr = e.message; }
+  perf.aiBusy = false; route();
+}
+async function runPerf(kind) {
+  if (perf.busy) return; const items = heldList(currentBook()), relay = priceCfg().relay; perf.busy = kind; perf.msg = 'Starting…'; route();
+  try {
+    const step = (d, t) => { perf.msg = d + ' of ' + t + ' done'; const el = document.querySelector('.perfmsg'); if (el) el.textContent = perf.msg; };
+    if (kind === 'check') { const r = await checkHoldings(items, relay, step); perf.rows = r.rows; perf.bench = r.bench; perf.at = Date.now(); perf.ai = ''; perf.aiErr = '';
+      const cnt = t => r.rows.filter(x => x.verdict && x.verdict.tag === t).length; try { localStorage.setItem(perfKey(), JSON.stringify({ good: cnt('GOOD'), lag: cnt('LAG'), watch: cnt('WATCH'), n: r.rows.length, at: perf.at })); } catch { /* storage full or blocked */ } }
+    else perf.ideas = await findIdeas(items, relay, step);
+    perf.msg = '';
+  } catch (e) { perf.msg = e.blocked ? 'The browser blocked the price sites. Set up the price relay in Settings › Prices (and re-paste relay-worker.js once, it now allows mfapi.in).' : e.message; }
+  perf.busy = ''; route();
+}
+function pagePerf() {
+  const book = currentBook(), items = heldList(book), tagCls = { GOOD: 'up', LAG: 'down', WATCH: 'warn', OK: '', NA: '' };
+  const line = (r) => h('div', { class: 'perfr' }, [['1 year', r.r1], ['3 years a year', r.r3], ['5 years a year', r.r5]].map(([l, v]) => h('span', null, l + ' ', h('b', { class: v == null ? '' : v >= 0 ? 'up' : 'down' }, fmtRet(v)))));
+  const card = x => h('div', { class: 'item perfc' }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, x.item.name), x.verdict ? h('span', { class: 'ttag ' + tagCls[x.verdict.tag] }, x.verdict.label) : h('span', { class: 'ttag' }, 'No data')),
+    x.error ? h('p', { class: 'small' }, x.error) : [line(x.own), h('ul', { class: 'perfwhy' }, x.verdict.why.map(w => h('li', null, w)))]);
+  const order = { LAG: 0, WATCH: 1, OK: 2, GOOD: 3, NA: 4 }, rows = perf.rows && [...perf.rows].sort((a, b) => (a.verdict ? order[a.verdict.tag] : 5) - (b.verdict ? order[b.verdict.tag] : 5));
+  const idea = x => h('div', { class: 'item perfc' }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, x.name)), line(x.r));
+  return h('div', null, backLink('#/invest', 'Investments'), bookHeader('Performance', 'How your funds and shares did, compared with Nifty 50'),
+    h('div', { class: 'okbox' }, h('b', null, 'A guide from past numbers, not advice. '), 'Past returns do not promise future returns. Use this to decide what to look at more closely, then check costs, your goals and your tax before you buy or sell anything. I am not a financial advisor.'),
+    !items.length ? h('p', { class: 'empty' }, 'Add some mutual funds or shares in Investments first.') : [
+      h('div', { class: 'row', style: { margin: '8px 0' } }, h('button', { class: 'btn primary', disabled: !!perf.busy, onclick: () => runPerf('check') }, perf.rows ? '🔄 Check again' : 'Check my ' + items.length + ' holdings'), perf.busy ? h('span', { class: 'small perfmsg' }, perf.msg) : null),
+      !perf.busy && perf.msg ? h('p', { class: 'err' }, perf.msg) : null,
+      perf.bench ? h('section', null, h('div', { class: 'lbl' }, 'Nifty 50 (the yardstick)'), line(perf.bench)) : null,
+      rows ? h('div', { class: 'list' }, rows.map(card)) : null,
+      ...(rows ? [h('section', { class: 'card perfai' }, h('div', { class: 'irow' }, h('h3', null, '✨ AI summary'), priceCfg().aiKey ? h('button', { class: 'btn', disabled: perf.aiBusy, onclick: runAi }, perf.aiBusy ? 'Writing…' : perf.ai ? 'Write again' : 'Write summary') : h('button', { class: 'btn', onclick: openPriceSettings }, 'Add AI key')),
+        perf.ai ? perf.ai.split(/\n+/).filter(Boolean).map(t => h('p', { class: 'small aip' }, t)) : h('p', { class: 'small' }, priceCfg().aiKey ? 'A short plain-language summary of the numbers above. Only names and percentage returns are sent, never amounts.' : 'Optional. Add your own free Gemini key in Price settings to get a short plain-language summary. Without it, the tags above still work.'),
+        perf.aiErr ? h('p', { class: 'err' }, perf.aiErr) : null)] : []),
+      rows ? h('p', { class: 'small' }, 'Small-cap and mid-cap funds swing more than Nifty 50, so they can look better or worse than they really are. Debt and liquid funds are not compared. Funds are matched by AMFI code, or by name when the code is empty.') : null,
+      h('h3', { class: 'dsec' }, 'Ideas to look at'),
+      h('p', { class: 'small' }, 'Best 3-year performers among direct growth funds in the types you hold, and among 30 large Indian shares. Free public data, built on your phone. Not a recommendation.'),
+      h('div', { class: 'row', style: { margin: '8px 0' } }, h('button', { class: 'btn', disabled: !!perf.busy, onclick: () => runPerf('ideas') }, perf.ideas ? '🔄 Find again' : 'Find ideas')),
+      ...(perf.ideas ? [...Object.keys(perf.ideas.funds).flatMap(c => [h('div', { class: 'lbl' }, c + ' funds'), h('div', { class: 'list' }, perf.ideas.funds[c].map(idea))]),
+        !perf.ideas.cats.length ? h('p', { class: 'small' }, 'No fund type was recognised in your holdings, so only shares are listed.') : null,
+        ...(perf.ideas.stocks.length ? [h('div', { class: 'lbl' }, 'Large shares'), h('div', { class: 'list' }, perf.ideas.stocks.map(idea))] : [])] : [])]);
+}
+
+// ---------- voice entry (Expense book): speak or type a sentence, check the cards, then save ----------
+function openVoice() {
+  closeModal();
+  const book = currentBook(), bname = book.name, accs = (book.accounts || []).filter(a => !a.isArchived), cats = (book.categories || []).filter(x => !x.isArchived);
+  let lastAcc = null; try { lastAcc = +localStorage.getItem('arthik.lastacc.' + bname) || null; } catch { /* storage blocked */ }
+  const ctx = { cats, accs, lastAcc }, st = { lang: (() => { try { return localStorage.getItem('arthik.voicelang') === 'hi' ? 'hi' : 'en'; } catch { return 'en'; } })(), drafts: [], how: '', busy: '', rec: null };
+  const aiKey = () => priceCfg().aiKey || '';
+  const ta = h('textarea', { rows: 2, 'aria-label': 'What you said', placeholder: st.lang === 'hi' ? 'जैसे: कल 300 रुपये सब्जी, कैश से' : 'e.g. spent 250 on groceries from HDFC yesterday', maxlength: 400 });
+  const msg = h('div', { class: 'err', hidden: true }), info = h('div', { class: 'small voiceinfo' }), list = h('div', { class: 'vlist' }), foot = h('div', null);
+  const say = (m, bad) => { msg.textContent = m || ''; msg.hidden = !m; msg.className = bad === false ? 'okbox' : 'err'; };
+  const mic = h('button', { type: 'button', class: 'micbtn', 'aria-label': 'Tap and speak' }, '🎤'), micTxt = h('div', { class: 'small', style: { textAlign: 'center' } }, 'Tap and speak');
+  const langRow = h('div', { class: 'chips', style: { justifyContent: 'center' } });
+  const paintLang = () => langRow.replaceChildren(...[['en', 'English'], ['hi', 'हिंदी']].map(([k, l]) => h('button', { type: 'button', class: 'chip2' + (st.lang === k ? ' on' : ''), onclick: () => { st.lang = k; try { localStorage.setItem('arthik.voicelang', k); } catch { /* storage blocked */ } ta.placeholder = k === 'hi' ? 'जैसे: कल 300 रुपये सब्जी, कैश से' : 'e.g. spent 250 on groceries from HDFC yesterday'; paintLang(); } }, l)));
+  paintLang();
+  const stop = () => { if (st.rec) { st.rec.stop(); st.rec = null; } mic.classList.remove('on'); micTxt.textContent = 'Tap and speak'; };
+  mic.onclick = () => { if (st.rec) return stop(); say(''); ta.value = ''; st.drafts = []; paint();
+    mic.classList.add('on'); micTxt.textContent = 'Listening… tap to stop';
+    st.rec = listen(st.lang, { onText: t => { ta.value = t; }, onEnd: t => { st.rec = null; mic.classList.remove('on'); micTxt.textContent = 'Tap and speak'; if ((t || ta.value).trim()) { ta.value = t || ta.value; understand(); } }, onError: m => { stop(); say(m, true); } }); };
+  if (!canListen()) { mic.hidden = true; micTxt.textContent = 'This browser cannot listen. Type your sentence, or use the microphone on your keyboard.'; }
+  const dateWhen = v => { const [y, m, dd] = v.split('-').map(Number), n = new Date(); return ymd(n) === v ? n.getTime() : new Date(y, m - 1, dd, 12).getTime(); };
+  async function understand() {
+    const text = ta.value.trim(); say(''); st.drafts = []; if (!text) { say('Say or type something first.', true); return paint(); }
+    let d = parseRules(text, ctx); st.how = 'rules';
+    if ((!d.length || !d.every(isComplete)) && aiKey()) { st.busy = 'Asking AI to understand…'; paint();
+      try { const a = await parseAI(aiKey(), text, ctx); if (a.length) { d = a; st.how = 'ai'; } } catch (e) { say(e.message + ' Showing the simple reading instead.', true); } st.busy = ''; }
+    st.drafts = d; if (!d.length) say('I could not find an amount. Try: "spent 250 on groceries from HDFC".', true); paint();
+  }
+  const sel = (opts, get, set, ph, bad) => { const e = h('select', { class: bad ? 'bad' : '', onchange: ev => { set(ev.target.value === '' ? null : +ev.target.value); paintFoot(); ev.target.className = ev.target.value === '' ? 'bad' : ''; } }, ph ? h('option', { value: '' }, ph) : null, opts.map(o => h('option', { value: String(o.localId), selected: get() === o.localId }, niceName(o.name)))); return e; };
+  function card(d, i) {
+    const tr = d.type === 'TRANSFER';
+    return h('div', { class: 'vcard' },
+      h('div', { class: 'vrow' }, h('select', { 'aria-label': 'Type', onchange: e => { d.type = e.target.value; paint(); } }, [['EXPENSE', 'Expense'], ['INCOME', 'Income'], ['TRANSFER', 'Transfer']].map(([k, l]) => h('option', { value: k, selected: d.type === k }, l))),
+        h('input', { type: 'text', inputmode: 'decimal', class: 'vamt', value: String(d.amount || ''), 'aria-label': 'Amount', oninput: e => { d.amount = Math.round(parseFloat(String(e.target.value).replace(/,/g, '')) * 100) / 100 || 0; paintFoot(); } }),
+        h('button', { type: 'button', class: 'x', 'aria-label': 'Remove this entry', onclick: () => { st.drafts.splice(i, 1); paint(); } }, '×')),
+      h('div', { class: 'vrow' }, tr ? null : sel(cats, () => d.cat, v => { d.cat = v; }, 'Choose category', d.cat == null),
+        sel(accs, () => d.acc, v => { d.acc = v; d.accGuess = false; }, null, false), tr ? sel(accs.filter(a => a.localId !== d.acc), () => d.to, v => { d.to = v; }, 'To account', d.to == null) : null),
+      h('div', { class: 'vrow' }, h('input', { type: 'date', value: d.date, 'aria-label': 'Date', onchange: e => { d.date = e.target.value; paintFoot(); } }), h('input', { type: 'text', value: d.note || '', maxlength: 120, placeholder: 'Comment (optional)', 'aria-label': 'Comment', oninput: e => { d.note = e.target.value; } })),
+      d.accGuess ? h('div', { class: 'small' }, 'No account was said, so your usual one is used. Change it if needed.') : null);
+  }
+  const save = h('button', { type: 'button', class: 'btn primary big' }, 'Save');
+  function paintFoot() { const n = st.drafts.length, ok = n && st.drafts.every(isComplete); save.disabled = !ok || !!st.busy; save.textContent = n > 1 ? 'Save ' + n + ' entries' : 'Save entry'; foot.hidden = !n; }
+  function paint() { list.replaceChildren(...st.drafts.map(card)); info.textContent = st.busy || (st.drafts.length ? (st.how === 'ai' ? 'Understood with AI. Please check every card.' : 'Please check every card before saving.') : ''); paintFoot(); }
+  foot.append(save);
+  save.onclick = async () => {
+    const dr = st.drafts.filter(isComplete); if (!dr.length || dr.length !== st.drafts.length) return say('Fill the red boxes first.', true);
+    save.disabled = true; save.textContent = 'Saving…'; say('');
+    try {
+      await mutate(d => { const b = findBook(d, bname); if (!b) throw new Error('This book was not found any more.'); b.transactions = b.transactions || []; let id = b.transactions.reduce((mx, x) => Math.max(mx, x.localId || 0), 0);
+        dr.forEach(x => { const tr = x.type === 'TRANSFER'; b.transactions.push({ localId: ++id, type: x.type, amount: x.amount, accountLocalId: x.acc, toAccountLocalId: tr ? x.to : null, categoryLocalId: tr ? null : x.cat, note: String(x.note || '').trim() || null, occurredAt: dateWhen(x.date), settle: null }); }); });
+      const last = dr[dr.length - 1]; try { localStorage.setItem('arthik.lastacc.' + bname, String(last.acc)); if (last.cat != null) localStorage.setItem('arthik.lastcat.' + bname, String(last.cat)); } catch { /* storage blocked */ }
+      closeModal(); toast(dr.length > 1 ? dr.length + ' entries saved ✓' : 'Entry saved ✓'); route();
+    } catch (e) { say(e.message + ' Nothing was saved. You can try again.', true); paintFoot(); save.textContent = dr.length > 1 ? 'Save ' + dr.length + ' entries' : 'Save entry'; }
+  };
+  const go = h('button', { type: 'button', class: 'btn', onclick: () => { stop(); understand(); } }, 'Understand');
+  const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Speak an entry' },
+    h('div', { class: 'sheethead' }, h('h2', null, 'Speak an entry'), h('button', { class: 'x', 'aria-label': 'Close', onclick: () => { stop(); closeModal(); } }, '×')),
+    langRow, h('div', { style: { textAlign: 'center', margin: '10px 0' } }, mic, micTxt), ta, h('div', { class: 'row', style: { margin: '8px 0' } }, go), msg, info, list, foot,
+    h('p', { class: 'small' }, 'Nothing is saved until you press Save. Words like "kal" can mean yesterday or tomorrow, so check the date. ' + (aiKey() ? 'AI is used when the simple reading is not enough (only your sentence and your category and account names are sent).' : 'For long or mixed Hindi-English sentences you can add a free Gemini key in Price settings (optional).')));
+  const ov = h('div', { class: 'overlay', onclick: e => { if (e.target === ov) { stop(); closeModal(); } } }, sheet);
+  ov.addEventListener('keydown', e => { if (e.key === 'Escape') { stop(); closeModal(); } });
+  document.body.append(ov); paint(); paintFoot();
 }
 
 function pageGoals() {
@@ -1658,6 +1993,7 @@ Object.assign(WSPEC, {
       if (lent > 0 && Array.isArray(rec.repayments)) rec.currentAmount = Math.max(0, Math.round((lent - rec.repayments.reduce((s, x) => s + (+x.amount || 0), 0)) * 100) / 100);
       if (!(rec.monthlyInstallment > 0) || !(rec.currentAmount > 0)) rec.nextDueDate = rec.currentAmount > 0 ? rec.nextDueDate : null; },
     make: () => ({ uid: newUid(), personName: '', note: '', originalAmount: null, currentAmount: '', monthlyInstallment: null, nextDueDate: null, repayments: [], lastUpdatedAt: Date.now(), isArchived: false }) },
+  ledger: { arr: 'wealthLedger', nameKey: 'name', noun: 'ledger account', fields: [], make: () => ({ uid: newUid(), name: '', note: '', entries: [], createdAt: Date.now(), isArchived: false }) },
   kametti: { arr: 'kamettiAccounts', nameKey: 'name', noun: 'Kametti', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Kametti A' }), F.num('monthlyAmount', 'Monthly amount', { req: 1, min: 0.01, rs: 1 }), F.num('totalMonths', 'Total months', { req: 1, int: 1, min: 1 }), F.date('startDate', 'Started on', { req: 1 }) ],
     entries: { key: 'entries', label: 'Deposits and payout', tab: 'Entries', dateKey: 'entryDate', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'isWon', types: [['false', 'Deposit'], ['true', 'Won (pot received)']],
@@ -1701,7 +2037,7 @@ Object.assign(WSPEC, {
       { k: '_note', t: 'note', text: s => { const { p, r, n } = loanNums(s); if (!(p > 0) || !(n > 0)) return ''; const e = loanEmi(p, r, n); return 'EMI will be ' + money(e) + ' a month · total interest about ' + money(e * n - p) + '. First EMI is due one month after the start date.'; } } ],
     check: (rec, st, src) => { if (!src) return ''; const ch = loanChanged(rec, src); if (ch && (src.payments || []).some(p => p.isPaid || p.isPrepayment)) return 'The amount, rate, tenure and start date cannot be changed after an EMI is marked paid. You can still change the name and lender, or delete the loan and add it again.'; return ''; },
     post: (rec, st, src) => { const ch = !src || loanChanged(rec, src);
-      if (ch) { rec.payments = loanSchedule(rec.principal, rec.annualInterestRatePercent, rec.tenureMonths, rec.startDate); } else rec.payments = st.payments; rec.emiAmount = Math.round(loanEmi(rec.principal, rec.annualInterestRatePercent, rec.tenureMonths)); },
+      if (ch) { rec.payments = loanSchedule(rec.principal, rec.annualInterestRatePercent, rec.tenureMonths, rec.startDate); } else rec.payments = st.payments; rec.emiAmount = !ch && src && src.emiAmount ? src.emiAmount : Math.round(loanEmi(rec.principal, rec.annualInterestRatePercent, rec.tenureMonths)); },
     extra: (st, repaint, api, isEdit) => {
       if (!isEdit || !(st.payments || []).length) return null;
       const pays = st.payments, unpaid = pays.filter(p => !p.isPaid && !p.isPrepayment), paidN = pays.filter(p => p.isPaid).length;
@@ -2408,7 +2744,7 @@ function pageCalendar() {
 }
 
 // ---------- Recently deleted (soft delete, like the mobile app) ----------
-const TRASH_KEYS = ['fd', 'rd', 'ppf', 'epf', 'nps', 'apy', 'mf', 'demat', 'hold', 'insurance', 'metal', 'asset', 'bank', 'receivable', 'kametti', 'liability', 'loan', 'goal', 'rent'];
+const TRASH_KEYS = ['fd', 'rd', 'ppf', 'epf', 'nps', 'apy', 'mf', 'demat', 'hold', 'insurance', 'metal', 'asset', 'bank', 'receivable', 'ledger', 'kametti', 'liability', 'loan', 'goal', 'rent'];
 function trashItems(book) {
   if (book.bookType === 'EXPENSE') {
     const rl = (book.recurringRules || []).filter(r => r.isDeleted).map(r => ({ rule: r, title: 'Recurring · ' + r.name, sub: ruleLabel(r) + ' · ' + money(r.amount), at: r.deletedAt }));
@@ -2612,7 +2948,7 @@ function makeBook(name, type, cur, starter) {
     if (starter) b.categories = NEW_CATS.map((n, i) => ({ localId: i + 1, name: n, icon: 'category', colorHex: CAT_COLORS[i % CAT_COLORS.length], isArchived: false }));
     return b;
   }
-  return { name, bookType: 'WEALTH', currencyCode: cur, isArchived: false, cashInHand: 0, fixedDeposits: [], recurringDeposits: [], ppfAccounts: [], epfAccounts: [], npsAccounts: [], apyAccounts: [], mutualFunds: [], dematHoldings: [], brokerHoldings: [], insurancePolicies: [], metalHoldings: [], manualAssets: [], bankBalances: [], wealthReceivables: [], kamettiAccounts: [], liabilities: [], loans: [], rentReceivables: [], goals: [], netWorthSnapshots: [] };
+  return { name, bookType: 'WEALTH', currencyCode: cur, isArchived: false, cashInHand: 0, fixedDeposits: [], recurringDeposits: [], ppfAccounts: [], epfAccounts: [], npsAccounts: [], apyAccounts: [], mutualFunds: [], dematHoldings: [], brokerHoldings: [], insurancePolicies: [], metalHoldings: [], manualAssets: [], bankBalances: [], wealthReceivables: [], wealthLedger: [], kamettiAccounts: [], liabilities: [], loans: [], rentReceivables: [], goals: [], netWorthSnapshots: [] };
 }
 function openNewBook() {
   if (!canEdit()) return;

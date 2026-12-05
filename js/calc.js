@@ -155,6 +155,28 @@ export function loanPrepay(payments, amount, date, reduceTenure, ratePct) {
   return { payments: [...all.filter(p => p.isPaid || p.isPrepayment), row, ...rest].sort((a, b) => a.installmentNumber - b.installmentNumber || (b.isPrepayment ? 1 : 0) - (a.isPrepayment ? 1 : 0)), firstEmi: rest[0] ? rest[0].emiAmount : 0, months, monthsBefore: unpaid.length, interestLeftBefore: before, interestLeftAfter: after, saved: before - after, closes: newBal <= 0 };
 }
 
+/** Rebuild the unpaid part of a loan schedule from the first unpaid EMI.
+ *  opts: { balance (default: that EMI's opening balance), rate (% a year, default the old one is passed in), keep: 'emi' | 'tenure', emi (optional fixed EMI) }.
+ *  keep 'emi': EMI stays (or is the given one) and the number of months changes. keep 'tenure': months stay and the EMI changes.
+ *  Returns { payments, months, monthsBefore, emi, interestLeftBefore, interestLeftAfter } or { error }. Paid rows and prepayments are kept as they are. */
+export function loanReset(payments, opts) {
+  const all = payments || [], unpaid = all.filter(p => !p.isPaid && !p.isPrepayment).sort((a, b) => a.installmentNumber - b.installmentNumber);
+  if (!unpaid.length) return { error: 'This loan has no unpaid EMI left.' };
+  const first = unpaid[0], rate = +opts.rate || 0, r = rate / 12 / 100, bal = opts.balance > 0 ? r2(opts.balance) : first.openingBalance;
+  const before = unpaid.reduce((s, p) => s + p.interestComponent, 0);
+  let months, emi;
+  if (opts.keep === 'tenure') { months = unpaid.length; emi = opts.emi > 0 ? opts.emi : loanEmi(bal, rate, months); }
+  else { emi = opts.emi > 0 ? opts.emi : first.emiAmount; if (r > 0 && emi <= bal * r + 0.5) return { error: 'This EMI is too small for the new rate: it would not even cover the interest. Choose “keep the tenure” or enter a bigger EMI.' }; months = tenureForEmi(bal, rate, emi); }
+  const rest = []; let b = bal; const day = new Date(first.dueDate).getDate(), when = new Date(first.dueDate); when.setDate(1); when.setMonth(when.getMonth() - 1);
+  for (let i = 0; i < months; i++) {
+    when.setMonth(when.getMonth() + 1); const d = new Date(when.getFullYear(), when.getMonth(), Math.min(day, new Date(when.getFullYear(), when.getMonth() + 1, 0).getDate()));
+    const open = b, interest = open * r; let prin = emi - interest, close = open - prin; const last = i === months - 1 || close < 0; if (last) { prin = open; close = 0; }
+    rest.push({ installmentNumber: first.installmentNumber + i, dueDate: d.getTime(), emiAmount: last ? prin + interest : emi, principalComponent: prin, interestComponent: interest, openingBalance: open, closingBalance: close, isPaid: false, paidDate: null, isPrepayment: false });
+    b = close; }
+  const after = rest.reduce((s, p) => s + p.interestComponent, 0);
+  return { payments: [...all.filter(p => p.isPaid || p.isPrepayment), ...rest].sort((a, b2) => a.installmentNumber - b2.installmentNumber || (b2.isPrepayment ? 1 : 0) - (a.isPrepayment ? 1 : 0)), months, monthsBefore: unpaid.length, emi, interestLeftBefore: before, interestLeftAfter: after };
+}
+
 /** PPF entry amount with its sign: a withdrawal (DEDUCTION) always reduces the balance, whichever way it was typed or saved. */
 export const ppfAmt = d => d.type === 'DEDUCTION' ? -Math.abs(d.amount) : d.amount;
 

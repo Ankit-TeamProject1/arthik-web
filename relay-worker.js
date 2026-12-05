@@ -1,6 +1,6 @@
 // Arthik price relay — paste this into a free Cloudflare Worker (Workers & Pages > Create > Hello World > Edit code).
-// It only forwards to the three price sites below and adds the permission header browsers need.
-const ALLOW = ['query1.finance.yahoo.com', 'www.amfiindia.com', 'portal.amfiindia.com', 'www.goldapi.io'];
+// It only forwards to the price sites listed below (Yahoo, AMFI, GoldAPI, mfapi.in) and adds the permission header browsers need.
+const ALLOW = ['query1.finance.yahoo.com', 'www.amfiindia.com', 'portal.amfiindia.com', 'www.goldapi.io', 'api.mfapi.in'];
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'x-access-token', 'access-control-allow-methods': 'GET, OPTIONS' };
 export default {
   async fetch(req) {

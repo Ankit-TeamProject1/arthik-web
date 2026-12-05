@@ -7,7 +7,7 @@ let directBlocked = false;
 
 export class PriceError extends Error { constructor(m, blocked) { super(m); this.blocked = !!blocked; } }
 
-async function getRaw(url, opts, relay) {
+export async function getRaw(url, opts, relay) {
   const tryRelay = async () => { let r; try { r = await fetch(relay.replace(/\/+$/, '') + '/?u=' + encodeURIComponent(url), opts); } catch (e) { throw new PriceError('Cannot reach your price relay (' + relay + '). Check the address in Price settings and that the Worker is deployed.'); } if (!r.ok) { let t = ''; try { t = (await r.text()).slice(0, 80); } catch {} throw new PriceError('Relay answered HTTP ' + r.status + (t ? ' · ' + t : '')); } return r; };
   if (relay && directBlocked) return tryRelay();
   try { const r = await fetch(url, opts); if (!r.ok) throw new PriceError('HTTP ' + r.status); return r; }
