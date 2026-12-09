@@ -9,6 +9,7 @@ import { loanEmi, loanSchedule, loanPrepay, loanReset, ppfEpfValue, epfParts, pp
 import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.js';
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
 import { heldList, checkHoldings, findIdeas, fmtRet, aiSummary } from './perf.js';
+import { initCalcBox } from './calcbox.js';
 import { canListen, listen, parseRules, parseAI, isComplete, ymd } from './voice.js';
 import { skipInBook, skipOccurrence, SKIPPABLE, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
@@ -1813,6 +1814,39 @@ const qtyEntries = (types, what, uK, aK) => ({ key: 'entries', label: 'Transacti
   build: ne => { const q = +ne.vals.qty, pr = +ne.vals.price; if (!(q > 0) || !(pr > 0)) return 'Enter the quantity and the price (both above zero).'; const sell = ne.type === 'SELL';
     return { txType: ne.type, unitsAllotted: sell ? -Math.round(q * 10000) / 10000 : Math.round(q * 10000) / 10000, navAtPurchase: pr, investedAmount: sell ? 0 : r2(q * pr), ...(sell ? { saleAmount: r2(q * pr) } : { saleAmount: null }), purchaseDate: tsOf(ne.date), isSip: ne.type === 'SIP' }; },
   dateKey: 'purchaseDate', line: txLine, after: txAfter(uK, aK), sum: txSum(uK, aK, what) });
+
+// ---- Credit card EMI plans: a spend converted to EMI. Schedule is kept on the card; paying an EMI lowers the pending value. ----
+function cardEmiBox(st, paint, api) {
+  const plans = st.emiPlans || (st.emiPlans = []), r2 = v => Math.round(v * 100) / 100;
+  const f = st._emi || (st._emi = { open: false, name: '', amt: '', months: '', rate: '', date: dstr(Date.now()) });
+  const pending = () => parseFloat(st.outstandingBalance) || 0;
+  const setPending = v => { st.outstandingBalance = String(Math.max(0, r2(v))); st._force = ['outstandingBalance']; };
+  const build = () => { const a = parseFloat(f.amt), m = Math.round(parseFloat(f.months)), r = f.rate === '' ? 0 : parseFloat(f.rate);
+    if (!(a > 0) || !(m >= 1 && m <= 120) || !(r >= 0 && r <= 100) || !f.date) return null;
+    const sch = loanSchedule(a, r, m, tsOf(f.date)).map(p => ({ n: p.installmentNumber, dueDate: p.dueDate, emi: r2(p.emiAmount), interest: r2(p.interestComponent), principal: r2(p.principalComponent), isPaid: false, paidDate: null }));
+    return { amount: a, months: m, rate: r, schedule: sch, interest: r2(sch.reduce((x, p) => x + p.interest, 0)) }; };
+  const inp = (label, k, mode, ph) => h('input', { type: 'text', inputmode: mode || 'decimal', placeholder: ph || label, value: f[k] || '', 'aria-label': label, autocomplete: 'off', oninput: e => { f[k] = e.target.value.replace(/,/g, ''); prev(); } });
+  const pv = h('div', { class: 'small autonote' });
+  const prev = () => { const b = build(); pv.textContent = b ? 'EMI ' + money(b.schedule[0].emi) + ' a month for ' + b.months + ' months. Interest in all ' + money(b.interest) + ', so you pay ' + money(b.amount + b.interest) + '. The ' + money(b.amount) + ' is already inside “Amount still to pay” (it was a spend). Only the interest ' + money(b.interest) + ' is added.' : 'Fill the amount and months to see the EMI. Rate can stay empty for a no-cost EMI.'; };
+  const rows = plans.map((pl, pi) => { const un = pl.schedule.filter(p => !p.isPaid), nx = un[0];
+    const payBtn = nx ? h('button', { type: 'button', class: 'btn primary', onclick: () => { nx.isPaid = true; nx.paidDate = Date.now(); (st.payments = st.payments || []).push({ amount: nx.emi, date: Date.now(), kind: 'PAY', adj: true, paymentMode: 'TRANSFER', note: 'EMI ' + nx.n + '/' + pl.schedule.length + ' · ' + pl.name, emiRef: pl.uid + ':' + nx.n }); setPending(pending() - nx.emi); api.fail(''); paint(); } }, 'EMI ' + nx.n + ' paid · ' + money(nx.emi)) : null;
+    const rm = h('button', { type: 'button', class: 'link', onclick: () => { const ri = un.reduce((x, p) => x + p.interest, 0); if (!confirm('Remove the EMI plan “' + pl.name + '”?' + (ri > 0 ? ' The interest not yet paid (' + money(ri) + ') is taken off Amount still to pay.' : ''))) return; plans.splice(pi, 1); setPending(pending() - ri); api.fail(''); paint(); } }, 'Remove plan');
+    return h('div', { class: 'item' }, h('div', { class: 'irow' }, h('div', { class: 'iname' }, pl.name), h('div', { class: 'ival' }, money(pl.amount))),
+      h('div', { class: 'isub' }, pl.months + ' months · ' + pl.rate + '% · ' + (pl.schedule.length - un.length) + ' of ' + pl.schedule.length + ' paid' + (nx ? ' · next ' + fmtDate(nx.dueDate) : ' · finished')),
+      h('details', { class: 'small' }, h('summary', null, 'Schedule'), pl.schedule.map(p => h('div', { class: 'erow' }, h('span', null, '#' + p.n + ' · ' + fmtDate(p.dueDate) + (p.isPaid ? ' · paid' : '')), h('b', null, money(p.emi))))),
+      h('div', { class: 'actions' }, payBtn, rm)); });
+  const add = h('button', { type: 'button', class: 'btn', onclick: () => { const b = build(); if (!b) return api.fail('Fill the amount (above 0), the months (1 to 120) and a valid rate.');
+    plans.push({ uid: newUid(), name: f.name.trim() || 'EMI plan', amount: b.amount, months: b.months, rate: b.rate, startDate: tsOf(f.date), schedule: b.schedule, interestTotal: b.interest });
+    setPending(pending() + b.interest); st._emi = null; api.fail(''); paint(); } }, 'Create EMI plan');
+  const box = h('div', null, h('div', { class: 'flbl' }, 'EMI plans' + (plans.length ? ' (' + plans.length + ')' : '')), ...rows,
+    f.open ? h('div', { class: 'item' }, h('div', { class: 'flbl' }, 'Convert a spend to EMI'), inp('What was bought (optional)', 'name', 'text', 'e.g. Phone'), h('div', { class: 'two' }, inp('EMI amount (total spend)', 'amt', 'decimal', 'Amount converted'), inp('Months', 'months', 'numeric', 'Months')),
+      h('div', { class: 'two' }, inp('Interest % a year', 'rate', 'decimal', 'Rate % (optional)'), h('input', { type: 'date', value: f.date, 'aria-label': 'Converted on', oninput: e => { f.date = e.target.value; prev(); } })), pv,
+      h('div', { class: 'actions' }, add, h('button', { type: 'button', class: 'btn ghost', onclick: () => { f.open = false; paint(); } }, 'Cancel')))
+      : h('button', { type: 'button', class: 'btn', onclick: () => { f.open = true; paint(); } }, '+ Convert a spend to EMI'),
+    plans.length ? h('div', { class: 'small' }, 'Tick “EMI paid” each month. It adds a payment entry and lowers the pending value. Due now also reminds you.') : null);
+  prev(); return box;
+}
+
 const WSPEC = {
   fd: { auto: fdAuto, arr: 'fixedDeposits', nameKey: 'name', autoName: ['bankName', 'accountOrCertificateNumber'], autoHint: 'the bank name or the account / certificate number', noun: 'FD / NSC', fields: [
       F.chips('kind', 'Type', [['FD', 'Fixed Deposit'], ['NSC', 'NSC']]), F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account / certificate no.', { ph: 'e.g. 5010 or last 4 digits' }),
@@ -2028,11 +2062,14 @@ Object.assign(WSPEC, {
       F.chips('repeatsMonthly', 'Repeats every month?', [['false', 'No (one bill)'], ['true', 'Yes, same day each month']]),
       F.num('repeatMonthsLeft', 'Number of EMIs / months to repeat (optional)', { nullable: 1, int: 1, min: 1, show: s => s.repeatsMonthly === 'true' }),
       { k: '_rnote', t: 'note', text: s => s.repeatsMonthly === 'true' ? 'After you mark a bill paid, the pay-by date moves to the same day next month and you are reminded again. Update the amount when the new bill arrives. With a number, the repeat stops by itself after that many payments; leave it empty to repeat until you stop it.' : '' } ],
-    entries: { key: 'payments', label: 'Payments made', tab: 'Payments', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add payment', mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] } },
-    pre: st => { st.repeatsMonthly = String(!!st.repeatsMonthly); },
+    entries: { key: 'payments', label: 'Spends and payments', tab: 'Spends & payments', dateKey: 'date', amtLabel: 'Amount', addLabel: 'Add entry', typeKey: 'kind', types: [['PAY', 'Payment (lowers pending)'], ['SPEND', 'Spend (raises pending)']], typeOf: e => e.kind || 'PAY', extra: { adj: true }, effect: e => e.adj ? (e.kind === 'SPEND' ? 1 : -1) * (+e.amount || 0) : 0,
+      read: e => ({ vals: { amt: String(Math.abs(e.amount)) }, type: e.kind || 'PAY', mode: e.paymentMode }), mode: { opts: [['CASH', 'Cash'], ['TRANSFER', 'Bank transfer'], ['UPI', 'UPI']] },
+      sum: st => 'Pending now ' + money(parseFloat(st.outstandingBalance) || 0) + '. A payment lowers it and a spend raises it, automatically. Entries from before this version only stay as a record.', line: e => (e.kind === 'SPEND' ? 'Spend ' : 'Payment ') + money(e.amount) + (e.paymentMode ? ' · ' + ({ CASH: 'cash', TRANSFER: 'bank transfer', UPI: 'UPI' }[e.paymentMode] || '') : '') },
+    extra: (st, paint, api) => cardEmiBox(st, paint, api),
+    pre: st => { st.repeatsMonthly = String(!!st.repeatsMonthly); st.emiPlans = JSON.parse(JSON.stringify(st.emiPlans || [])); },
     check: rec => rec.repeatsMonthly === 'true' && !rec.dueDate ? 'Choose the pay-by date first; the reminder repeats on the same day every month.' : '',
-    post: (rec, st, src) => { rec.repeatsMonthly = rec.repeatsMonthly === 'true'; if (!rec.repeatsMonthly || !(rec.repeatMonthsLeft > 0)) rec.repeatMonthsLeft = null; rec.liabilityType = 'CREDIT_CARD'; if (!(+rec.emiAmount > 0)) { rec.principalAmount = rec.outstandingBalance; rec.interestRate = 0; rec.tenureMonths = 0; rec.emiAmount = 0; } rec.startDate = rec.startDate || (src ? src.startDate : Date.now()); rec.dueDate = rec.dueDate || null; },
-    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', payments: [], repeatsMonthly: false, repeatMonthsLeft: null, principalAmount: 0, interestRate: 0, tenureMonths: 0, emiAmount: 0, startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
+    post: (rec, st, src) => { rec.repeatsMonthly = rec.repeatsMonthly === 'true'; if (!rec.repeatsMonthly || !(rec.repeatMonthsLeft > 0)) rec.repeatMonthsLeft = null; rec.liabilityType = 'CREDIT_CARD'; rec.emiPlans = st.emiPlans || []; if (!(+rec.emiAmount > 0)) { rec.principalAmount = rec.outstandingBalance; rec.interestRate = 0; rec.tenureMonths = 0; rec.emiAmount = 0; } rec.startDate = rec.startDate || (src ? src.startDate : Date.now()); rec.dueDate = rec.dueDate || null; },
+    make: () => ({ name: '', liabilityType: 'CREDIT_CARD', payments: [], emiPlans: [], repeatsMonthly: false, repeatMonthsLeft: null, principalAmount: 0, interestRate: 0, tenureMonths: 0, emiAmount: 0, startDate: Date.now(), outstandingBalance: '', dueDate: null, isArchived: false }) },
   loan: { arr: 'loans', nameKey: 'name', noun: 'loan', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Home loan' }), F.text('lenderName', 'Lender (optional)', { ph: 'e.g. SBI' }),
       F.pick('lenderName', 'Lender (optional)', 'bank'),
@@ -2156,7 +2193,9 @@ function openWealth(key, it, preset) {
     };
     const wraps = spec.fields.map(() => h('div', null)); fieldsBox.append(...wraps);
     const refreshNotes = () => spec.fields.forEach((f, ix) => { if (f.t === 'note') { const n = renderField(f); wraps[ix].replaceChildren(...(n ? [n] : [])); } });
-    const chg = fn => { const bak = JSON.stringify(ents); fn(); if (ent.after) { const m = ent.after(st, ents); if (m) { ents.splice(0, ents.length, ...JSON.parse(bak)); api.fail(m); paint(); return false; } } api.fail(''); paint(); return true; };
+    const chg = fn => { const bak = JSON.stringify(ents); fn(); if (ent.after) { const m = ent.after(st, ents); if (m) { ents.splice(0, ents.length, ...JSON.parse(bak)); api.fail(m); paint(); return false; } }
+      if (ent.effect) { const eff = a => a.reduce((sum, x) => sum + ent.effect(x), 0), d = eff(ents) - eff(JSON.parse(bak)); if (d) { st.outstandingBalance = String(Math.max(0, Math.round(((parseFloat(st.outstandingBalance) || 0) + d) * 100) / 100)); st._force = ['outstandingBalance']; } }
+      api.fail(''); paint(); return true; };
     const paint = () => {
       if (spec.fix) spec.fix(st);
       if (spec.auto && st._auto) spec.auto(st);
@@ -2178,8 +2217,8 @@ function openWealth(key, it, preset) {
           let row;
           if (ent.build) { row = ent.build(ne, st, ui.edit != null ? ents.filter((_, k) => k !== ui.edit) : ents); if (typeof row === 'string') return api.fail(row); }
           else { const v = Math.round(parseFloat(ne.vals.amt) * 100) / 100; if (!(v > 0)) return api.fail('Enter a date and an amount above zero for the entry.');
-            row = { amount: v, [ent.dateKey]: tsOf(ne.date), ...(ent.typeKey ? { [ent.typeKey]: ne.type } : {}), ...(ent.extra || {}), ...(key === 'ppf' ? { note: '' } : {}) }; }
-          chg(() => { if (ui.edit != null && ents[ui.edit]) { const old = ents[ui.edit]; ents[ui.edit] = { ...old, ...row, ...(old.dueDate != null && row.dueDate != null ? { dueDate: old.dueDate } : {}) }; ui.edit = null; ne.date = dstr(Date.now()); ne.vals = {}; }
+            row = { amount: v, [ent.dateKey]: tsOf(ne.date), ...(ent.typeKey ? { [ent.typeKey]: ne.type } : {}), ...(ent.mode ? { paymentMode: ne.mode } : {}), ...(ent.extra || {}), ...(key === 'ppf' ? { note: '' } : {}) }; }
+          chg(() => { if (ui.edit != null && ents[ui.edit]) { const old = ents[ui.edit]; ents[ui.edit] = { ...old, ...row, ...(old.dueDate != null && row.dueDate != null ? { dueDate: old.dueDate } : {}), ...(ent.effect && !old.adj ? { adj: false } : {}) }; ui.edit = null; ne.date = dstr(Date.now()); ne.vals = {}; }
             else { ents.push(row); ne.vals = {}; } }); } }, ui.edit != null ? 'Save this entry' : '+ ' + ent.addLabel);
         const show = e => ent.line ? ent.line(e) : money(e.amount);
         const tname = e => ent.types ? ((ent.types.find(t => t[0] === (ent.typeOf ? ent.typeOf(e) : String(e[ent.typeKey]))) || [0, ''])[1]) : '';
@@ -2657,8 +2696,8 @@ function showWealthDue(ignoreSnooze, only) {
           h('div', { class: 'actions' }, btn, no));
         btn.onclick = () => run(btn, 'Renewed ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: st.amt, rate: st.rate, months: st.months, start: tsOf(st.start) }, Date.now(), d)));
         no.onclick = () => run(no, 'Okay, not renewing', () => mutateWealth(b => declineInBook(b, it)));
-      } else if ((it.type === 'LIAB' && !it.inst) || it.type === 'INS') {
-        btn.textContent = it.type === 'LIAB' ? 'Mark paid' : 'Premium paid';
+      } else if ((it.type === 'LIAB' && !it.inst) || it.type === 'INS' || it.type === 'CARDEMI') {
+        btn.textContent = it.type === 'LIAB' ? 'Mark paid' : it.type === 'CARDEMI' ? 'EMI paid' : 'Premium paid';
         body.push(h('div', { class: 'actions' }, btn)); btn.onclick = () => run(btn, 'Done ✓', () => mutateWealth((b, d) => confirmInBook(b, it, { amount: it.amount }, Date.now(), d)));
       } else {
         btn.textContent = it.type === 'LIAB' ? 'Paid' : it.type === 'RENT' || it.type === 'RECV' || it.type === 'FDPAY' || it.type === 'INSPAY' ? 'Received' : (it.type === 'PPF' || it.type === 'EPF_INT') ? 'Add interest' : 'Record';
@@ -3298,5 +3337,6 @@ async function start() {
   if (hasSh) return screenSpaces();
   return loadMine();
 }
+initCalcBox();
 start();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});

@@ -166,7 +166,7 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   const liabilities = [];
   live(book.liabilities).forEach(x => liabilities.push({ key: 'liability', src: x, kind: 'Liability', name: x.name, sub: liabLabel(x.liabilityType), value: x.outstandingBalance,
     lines: [...(x.emiAmount > 0 ? [`EMI ${money(x.emiAmount)}/month · ${x.interestRate}%`] : [x.originalAmount > 0 ? `Owed originally ${money(x.originalAmount)}` : 'One payment · no interest']),
-      ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.dueDate ? ' · next ' + fmtDate(x.dueDate) : ''}`] : (x.dueDate ? [`Pay by ${fmtDate(x.dueDate)}`] : [])), ...payLines(x.payments, 'Payments made')], excluded: !!x.excludeFromNetWorth }));
+      ...(x.monthlyInstallment > 0 ? [`Instalment ${money(x.monthlyInstallment)}/month${x.dueDate ? ' · next ' + fmtDate(x.dueDate) : ''}`] : (x.dueDate ? [`Pay by ${fmtDate(x.dueDate)}`] : [])), ...(x.emiPlans || []).map(pl => { const un = (pl.schedule || []).filter(p => !p.isPaid); return `EMI plan ${pl.name}: ${(pl.schedule || []).length - un.length}/${(pl.schedule || []).length} paid` + (un.length ? ` · next ${money(un[0].emi)} on ${fmtDate(un[0].dueDate)}` : ' · finished'); }), ...payLines(x.payments, x.liabilityType === 'CREDIT_CARD' ? 'Spends and payments' : 'Payments made')], excluded: !!x.excludeFromNetWorth }));
   live(book.wealthLedger).forEach(x => { const bal = ledgerBal(x); if (bal < 0) liabilities.push({ key: 'ledger', src: x, kind: 'Ledger', ledger: true, name: x.name, sub: x.note || 'Ledger', value: -bal, lines: [(x.entries || []).length + ' entries · you owe'], excluded: x.excludeFromNetWorth }); });
   live(book.loans).forEach(x => {
     const pays = x.payments || [];
@@ -227,7 +227,7 @@ export function txLines(es, empty) {
 export function payLines(list, title) {
   list = (list || []).filter(x => !x.isDeleted); if (!list.length) return [];
   const s = [...list].sort((a, b) => (b.date || 0) - (a.date || 0));
-  return [`${title} (${list.length}), latest first`, ...s.slice(0, 3).map(x => `${fmtDate(x.date)} · ${money(x.amount)}${(x.mode || x.paymentMode) ? ' · ' + ({ CASH: 'Cash', TRANSFER: 'Bank transfer', UPI: 'UPI' }[x.mode || x.paymentMode] || x.mode || x.paymentMode) : ''}`), ...(s.length > 3 ? [`+ ${s.length - 3} more · open to see all`] : [])];
+  return [`${title} (${list.length}), latest first`, ...s.slice(0, 3).map(x => `${fmtDate(x.date)} · ${x.kind === 'SPEND' ? 'Spend ' : x.kind === 'PAY' ? 'Payment ' : ''}${money(x.amount)}${(x.mode || x.paymentMode) ? ' · ' + ({ CASH: 'Cash', TRANSFER: 'Bank transfer', UPI: 'UPI' }[x.mode || x.paymentMode] || x.mode || x.paymentMode) : ''}`), ...(s.length > 3 ? [`+ ${s.length - 3} more · open to see all`] : [])];
 }
 export function price2(n) { if (n == null || isNaN(n)) return '—'; const a = Math.abs(n), w = Math.floor(a), f = Math.round((a - w) * 100); const base = money(f === 100 ? w + 1 : w); return (n < 0 ? '-' : '') + base + (MASK ? '' : '.' + String(f === 100 ? 0 : f).padStart(2, '0')); }
 export function money(n) {
