@@ -1,6 +1,6 @@
 // Turns the backup JSON (format "arthik-backup", schema 3) into the numbers the screens show.
 // Mirrors WealthDashboardViewModel on Android so both apps agree.
-import { fd, rd, ppfEpfValue, addMonths, ppfAmt, epfParts } from './calc.js';
+import { fd, rd, ppfEpfValue, addMonths, ppfAmt, epfParts, apyInfo, fyOf, fdInterestBetween, fdEarlyClose } from './calc.js';
 
 export const CATS = [
   { key: 'fd', label: 'FD and NSC', code: 'FD', color: '#3B82F6', ill: 'fd' },
@@ -55,6 +55,10 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
     if (x.payoutMode === 'PAYOUT') { const yrs = (x.tenureMonths + (x.tenureExtraDays || 0) / 30.44) / 12; lines.push(`Total interest over the tenure (paid out): ${money(x.principalAmount * x.interestRate / 100 * yrs)} · principal back at maturity: ${money(x.principalAmount)}`); }
     else { const mv = fd.maturityValue(x); lines.push(`${matured ? 'Matured' : 'At maturity'}: ${money(mv)} · total interest ${money(Math.max(0, mv - x.principalAmount))}`); }
     if (x.payoutMode === 'PAYOUT') lines.push(`Interest paid out ${x.payoutFrequency.toLowerCase()} · next ${fmtDate(fd.nextPayoutDue(x))} · ${money(fd.payoutAmount(x))}`);
+    const fy = fyOf(now), fyI = fdInterestBetween(x, fy.start, fy.end);
+    if (fyI > 0) lines.push(`Interest for the financial year ${fy.label}: about ${money(fyI)}${x.kind === 'NSC' ? ' (added to the NSC, no TDS)' : ''}`);
+    if (!matured && x.kind === 'NSC') lines.push('NSC cannot be closed before 5 years except in special cases');
+    else if (!matured && x.payoutMode !== 'PAYOUT' && now > x.startDate) { const pen = x.closePenalty != null && x.closePenalty !== '' ? +x.closePenalty : 1, ec = fdEarlyClose(x, now, pen); lines.push(`If closed today (about ${pen}% lower rate): ${money(ec)} · interest earned ${money(Math.max(0, ec - x.principalAmount))}`); }
     add('fd', { src: x, id: 'fd:' + x.name, name: x.name, sub: [x.kind, x.bankName].filter(Boolean).join(' · '), value, cost: x.principalAmount, lines, excluded: x.excludeFromNetWorth });
   });
 
@@ -92,8 +96,12 @@ export function computeBook(book, rateHistory = [], now = Date.now()) {
   live(book.npsAccounts).forEach(x => add('nps', { src: x, name: x.name, sub: [`Tier ${x.tier}`, x.pfm].filter(Boolean).join(' · '), value: x.currentValue,
     lines: [...(x.totalContributed != null ? [`Contribution value ${money(x.totalContributed)}`] : []), `Current value ${money(x.currentValue)} · updated ${fmtDate(x.lastUpdatedAt)}`, ...(x.totalContributed > 0 ? [`${x.currentValue - x.totalContributed >= 0 ? 'Gain' : 'Loss'} ${money(Math.abs(x.currentValue - x.totalContributed))} (${((x.currentValue - x.totalContributed) / x.totalContributed * 100).toFixed(1)}%)`] : []), ...(x.monthlyContribution ? [`Monthly ${money(x.monthlyContribution)} (adds to contribution value)`] : [])], excluded: x.excludeFromNetWorth }));
 
-  live(book.apyAccounts).forEach(x => add('apy', { src: x, name: x.name, sub: [x.bankName, `Pension slab ${money(x.pensionSlab)}`].filter(Boolean).join(' · '), value: x.totalContributedSoFar,
-    lines: [`Monthly ${money(x.monthlyContribution)} · started ${fmtDate(x.startDate)}`], excluded: x.excludeFromNetWorth }));
+  live(book.apyAccounts).forEach(x => { const i = apyInfo(x), lines = [`Monthly ${money(x.monthlyContribution)} · started ${fmtDate(x.startDate)}`];
+    if (i.sixty) lines.push(`Pension ${money(x.pensionSlab)} a month from ${fmtDate(i.sixty)} (${i.yearsLeft} years to go) · nominee gets about ${money(i.nominee)}`);
+    if (i.chart != null && i.matches === false) lines.push(`Check the amount: the government chart says ${money(i.chart)} a month for age ${i.age} and a ${money(x.pensionSlab)} pension`);
+    if (i.missed > 0) lines.push(`About ${i.missed} month${i.missed > 1 ? 's' : ''} not recorded (${money(i.missed * x.monthlyContribution)}). The bank may charge a late fee`);
+    if (i.govt) lines.push(`Includes about ${money(i.govt)} government co-contribution`);
+    add('apy', { src: x, name: x.name, sub: [x.bankName, `Pension slab ${money(x.pensionSlab)}`].filter(Boolean).join(' · '), value: (+x.totalContributedSoFar || 0) + (i.govt || 0), lines, excluded: x.excludeFromNetWorth }); });
 
   live(book.mutualFunds).forEach(x => {
     const es = x.entries || [];

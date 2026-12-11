@@ -188,3 +188,42 @@ export function epfParts(all) {
   const pension = all.filter(c => c.tileType === 'PENSION').reduce((s, c) => s + c.amount, 0);
   return { pairs, eeP, pension };
 }
+
+// ---- Atal Pension Yojana (APY) ----
+// Government chart: monthly contribution by age of joining (rows) and pension slab (1000..5000). Indicative figures from the PFRDA chart.
+const APY_ROWS = { 18: [42, 84, 126, 168, 210], 19: [46, 92, 138, 183, 228], 20: [50, 100, 150, 198, 248], 21: [54, 108, 162, 215, 269], 22: [59, 117, 177, 234, 292], 23: [64, 127, 192, 254, 318], 24: [70, 139, 208, 277, 346], 25: [76, 151, 226, 301, 376],
+  26: [82, 164, 246, 327, 409], 27: [90, 178, 268, 356, 446], 28: [97, 194, 292, 388, 485], 29: [106, 212, 318, 423, 529], 30: [116, 231, 347, 462, 577], 31: [126, 252, 379, 504, 630], 32: [138, 276, 414, 551, 689], 33: [151, 302, 453, 602, 752],
+  34: [165, 330, 495, 659, 824], 35: [181, 362, 543, 722, 902], 36: [198, 396, 594, 792, 990], 37: [218, 436, 654, 870, 1087], 38: [240, 480, 720, 957, 1196], 39: [264, 528, 792, 1054, 1318], 40: [291, 582, 873, 1164, 1454] };
+export const APY_NOMINEE = { 1000: 170000, 2000: 340000, 3000: 510000, 4000: 680000, 5000: 850000 };   // indicative corpus returned to the nominee
+export function apyChart(age, slab) { const r = APY_ROWS[Math.round(age)], i = [1000, 2000, 3000, 4000, 5000].indexOf(+slab); return r && i >= 0 ? r[i] : null; }
+
+/** Everything the APY card and form show, worked out from what you entered. a = { startDate (ms), joinAge, pensionSlab, monthlyContribution, totalContributedSoFar, recurringDayOfMonth, govtCo } */
+export function apyInfo(a, now = Date.now()) {
+  const slab = +a.pensionSlab || 0, monthly = +a.monthlyContribution || 0, total = +a.totalContributedSoFar || 0, age = a.joinAge ? Math.round(+a.joinAge) : null, st = a.startDate ? new Date(a.startDate) : null;
+  const out = { age, slab, nominee: APY_NOMINEE[slab] || null, chart: age ? apyChart(age, slab) : null, ageOk: age ? age >= 18 && age <= 40 : null };
+  if (age && st && out.ageOk) { const d = new Date(st); d.setFullYear(d.getFullYear() + (60 - age)); out.sixty = d.getTime(); out.yearsLeft = Math.max(0, Math.round((d.getTime() - now) / (365.25 * 864e5) * 10) / 10); out.yearsPay = 60 - age; }
+  out.matches = out.chart != null && monthly > 0 ? Math.abs(out.chart - monthly) <= Math.max(2, out.chart * 0.02) : null;
+  if (st && monthly > 0) { const n = new Date(now), day = +a.recurringDayOfMonth || st.getDate();
+    out.expected = Math.max(0, (n.getFullYear() * 12 + n.getMonth()) - (st.getFullYear() * 12 + st.getMonth()) + (n.getDate() >= day ? 1 : 0));
+    out.paid = Math.floor(total / monthly + 0.02); out.missed = Math.max(0, out.expected - out.paid); out.ahead = Math.max(0, out.paid - out.expected); }
+  if (a.govtCo === true || a.govtCo === 'true') { let g = 0; if (st && monthly > 0) for (let fy = 2015; fy <= 2019; fy++) { const fyStart = new Date(fy, 3, 1), idx = (st.getFullYear() * 12 + st.getMonth()) - (fyStart.getFullYear() * 12 + fyStart.getMonth()); const months = Math.max(0, Math.min(12, 12 - Math.max(0, idx))); if (idx < 12) g += Math.min(monthly * months * 0.5, 1000); }
+    out.govt = Math.round(g); }
+  return out;
+}
+
+// ---- FD / NSC extras: interest in a financial year, TDS limits, early closure ----
+export const fyOf = (ts) => { const d = new Date(ts), y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; return { y, start: new Date(y, 3, 1).getTime(), end: new Date(y + 1, 3, 1).getTime() - 1, label: y + '-' + String((y + 1) % 100).padStart(2, '0') }; };
+/** Interest this deposit earns between t0 and t1 (clipped to its own life). Cumulative: growth of the value; paid-out FD: simple interest. */
+export function fdInterestBetween(x, t0, t1) {
+  const a = Math.max(t0, x.startDate), b = Math.min(t1, fd.maturityDate(x)); if (!(b > a)) return 0;
+  if (x.payoutMode === 'PAYOUT') return x.principalAmount * (x.interestRate / 100) * (b - a) / YEAR_MS;
+  const at = t => t <= x.startDate ? x.principalAmount : fd.currentValue(x, t);
+  return Math.max(0, at(b) - at(a));
+}
+/** Bank TDS limit per financial year for interest from one bank (Budget 2025: 50,000, or 1,00,000 if the holder is 60 or older, from 1 Apr 2025). */
+export const tdsLimit = (senior, fyStartYear = 2025) => fyStartYear >= 2025 ? (senior ? 100000 : 50000) : (senior ? 50000 : 40000);
+/** What you would get today if you closed an FD early, with the bank paying `penalty` percentage points less interest. */
+export function fdEarlyClose(x, now, penalty) {
+  if (x.payoutMode === 'PAYOUT') return x.principalAmount;
+  return fd.currentValue({ ...x, interestRate: Math.max(0, x.interestRate - penalty) }, now);
+}

@@ -10,6 +10,7 @@ import { monthSeries, monthInsights, wealthHealth, monthName } from './insights.
 import { stockPrice, marketPrices, metalRates, caratRate, testRelay } from './prices.js';
 import { heldList, checkHoldings, findIdeas, fmtRet, aiSummary } from './perf.js';
 import { initCalcBox } from './calcbox.js';
+import { apyInfo, fyOf, fdInterestBetween, tdsLimit, fd } from './calc.js';
 import { canListen, listen, parseRules, parseAI, isComplete, ymd } from './voice.js';
 import { skipInBook, skipOccurrence, SKIPPABLE, RTYPES, recurringItems, eventItems, allDue, confirmInBook, declineInBook, rentPending, calendarEvents, buildIcs, googleLink, eventTitle } from './recurring.js';
 import { readFile, parseStatement, parseTemplate, planUpdate, applyUpdate, newUid, planImport2 as planImport, applyImport2 as applyImport, buildHoldingsXlsx, classify, planOptionOf, KINDS, KIND_NAME } from './broker.js';
@@ -681,12 +682,35 @@ function syncLine(kind) {
   if (!ts && book) { const arr = kind === 'metal' ? (book.metalHoldings || []).map(x => x.lastUpdatedAt) : (book.brokerHoldings || []).map(x => x.priceDate); ts = Math.max(0, ...arr.filter(Boolean)); }
   return h('div', { class: 'synced' }, ts ? '🔄 ' + (kind === 'metal' ? 'Gold & silver rates' : 'Prices') + ' last updated: ' + fmtStamp(ts) : '🔄 ' + (kind === 'metal' ? 'Gold & silver rates' : 'Prices') + ' not updated yet');
 }
+
+// FD / NSC page: interest for the financial year, bank TDS limits and what matures soon.
+function fdSummary(book) {
+  const now = Date.now(), fy = fyOf(now), fds = (book.fixedDeposits || []).filter(x => !x.isArchived), fmt = fmtDate, DAYS = 864e5;
+  if (!fds.length) return null;
+  let total = 0; const banks = {};
+  fds.forEach(x => { const i = fdInterestBetween(x, fy.start, fy.end); total += i; if (x.kind === 'NSC') return; const b = String(x.bankName || 'Unnamed bank').trim(), k = b.toLowerCase() + '|' + (x.seniorCitizen ? 's' : 'g'); (banks[k] = banks[k] || { bank: b, senior: !!x.seniorCitizen, sum: 0 }).sum += i; });
+  const warns = Object.values(banks).map(b => ({ ...b, lim: tdsLimit(b.senior, fy.y) })).filter(b => b.sum > b.lim * 0.8).sort((a, b) => b.sum / b.lim - a.sum / a.lim);
+  const soon = fds.map(x => ({ x, mat: fd.maturityDate(x) })).filter(o => o.mat > now && o.mat <= now + 365 * DAYS).sort((a, b) => a.mat - b.mat);
+  const amt = o => o.x.payoutMode === 'PAYOUT' ? o.x.principalAmount : fd.maturityValue(o.x), within = d => soon.filter(o => o.mat <= now + d * DAYS);
+  const rows = [];
+  rows.push(h('div', { class: 'hsub' }, h('span', null, 'Interest for the financial year ' + fy.label + ' ', h('b', null, '≈ ' + money(Math.round(total)))), h('span', { class: 'small' }, 'whole year, Apr to Mar, all deposits')));
+  warns.forEach(b => { const over = b.sum > b.lim; rows.push(h('div', { class: 'small autonote', style: 'margin:6px 0' }, (over ? '⚠ ' : 'ℹ ') + b.bank + ': about ' + money(Math.round(b.sum)) + ' interest in ' + fy.label + (over ? ', above the ' + money(b.lim) + ' limit (' + (b.senior ? 'age 60+' : 'under 60') + '). The bank can deduct about 10% TDS (about ' + money(Math.round(b.sum * 0.1)) + '; 20% if your PAN is not given). If your total income is below the taxable limit you can give the bank Form 15G (Form 15H if 60+). TDS is credited to your tax account; it is not extra tax.' : ', close to the ' + money(b.lim) + ' limit where the bank starts deducting TDS.'))); });
+  if (soon.length) { const s30 = within(30), s90 = within(90);
+    rows.push(h('div', { class: 'lbl', style: 'margin-top:10px' }, 'Maturing soon'));
+    rows.push(h('div', { class: 'hsub' }, h('span', null, '30 days ', h('b', null, money(Math.round(s30.reduce((t, o) => t + amt(o), 0)))), ' (' + s30.length + ')'), h('span', null, '90 days ', h('b', null, money(Math.round(s90.reduce((t, o) => t + amt(o), 0)))), ' (' + s90.length + ')'), h('span', null, '1 year ', h('b', null, money(Math.round(soon.reduce((t, o) => t + amt(o), 0)))), ' (' + soon.length + ')')));
+    soon.slice(0, 6).forEach(o => rows.push(h('div', { class: 'small', style: 'margin:3px 0' }, fmt(o.mat) + ' · ' + (o.x.name || o.x.kind) + ' · ' + money(Math.round(amt(o))) + (o.x.payoutMode === 'PAYOUT' ? ' (principal back)' : '')))); if (soon.length > 6) rows.push(h('div', { class: 'small' }, '+ ' + (soon.length - 6) + ' more'));
+  }
+  rows.push(h('div', { class: 'small', style: 'margin-top:6px;opacity:.75' }, 'Estimates from the rate and dates you entered. Your bank statement and Form 26AS are the final word.'));
+  return h('div', { class: 'card' }, ...rows);
+}
+
 function pageCategory(key) {
   const c = computed(), cat = c.byKey[key] || c.cats[0];
   return h('div', null, backLink('#/dashboard', 'Home'), bookHeader(cat.label, 'Wealth'), cat.key === 'metal' ? syncLine('metal') : null,
     (() => { const exc = cat.items.filter(i => i.excluded).reduce((s, i) => s + (+i.value || 0), 0);
       return h('section', null, h('div', { class: 'lbl' }, 'Total'), h('div', { class: 'big2' }, money(cat.total + exc)),
         h('div', { class: 'hsub' }, h('span', null, 'Included in Net Worth ', h('b', null, money(cat.total))), h('span', null, 'Not included ', h('b', null, money(exc))))); })(),
+    cat.key === 'fd' ? fdSummary(currentBook()) : null,
     cat.key === 'insurance' ? h('div', { class: 'card' }, h('div', { class: 'hsub' }, h('span', null, 'Life cover ', h('b', null, money(c.insurance.life))), h('span', null, 'Health cover ', h('b', null, money(c.insurance.health))), c.insurance.ci > 0 ? h('span', null, 'Critical illness ', h('b', null, money(c.insurance.ci))) : null, c.insurance.ad > 0 ? h('span', null, 'Accidental death ', h('b', null, money(c.insurance.ad))) : null, h('span', null, 'Premiums per year ', h('b', null, money(c.insurance.premiumYear)))),
       h('p', { class: 'small' }, 'Cover is protection, not money you hold, so it is not part of Net Worth. Only the surrender or fund value counts. Your policies are also listed in Bima Central (the insurance repository). ', h('a', { href: 'https://app.bimacentral.in/', target: '_blank', rel: 'noopener noreferrer' }, 'Open Bima Central'), ' to check them, then add or update them here.')) : null,
     canEdit() && WSPEC[cat.key] ? h('button', { class: 'btn primary', style: { margin: '0 0 12px' }, onclick: () => openWealth(cat.key, null) }, '+ Add ' + WSPEC[cat.key].noun) : null,
@@ -1764,7 +1788,13 @@ const F = {  // field helpers
 const COMPOUND = [['MONTHLY', 'Monthly'], ['QUARTERLY', 'Quarterly'], ['ANNUALLY', 'Yearly'], ['CUMULATIVE', 'At maturity']];
 const fdDays = s => ((+s._ty || 0) * 12 + (+s._tm || 0)) * 30.4375 + (+s._td || 0);
 const fdAutoWhy = s => s.payoutMode === 'PAYOUT' ? 'interest is paid out regularly, so it works as simple interest.' : (fdDays(s) > 0 && fdDays(s) < 180 ? 'a short FD (under 180 days) normally uses simple interest.' : 'a cumulative FD compounds, usually every quarter.');
-function fdAuto(s) { s.interestType = s.payoutMode === 'PAYOUT' || (fdDays(s) > 0 && fdDays(s) < 180) ? 'SIMPLE' : 'COMPOUND'; if (s.interestType === 'COMPOUND' && !['MONTHLY', 'QUARTERLY', 'ANNUALLY', 'CUMULATIVE'].includes(s.compoundingFrequency)) s.compoundingFrequency = 'QUARTERLY'; }
+const FREQ_NAME = { MONTHLY: 'every month', QUARTERLY: 'every quarter', ANNUALLY: 'every year', CUMULATIVE: 'at maturity' };
+function fdNote(s) {
+  if (s.kind === 'NSC') return 'NSC (National Savings Certificate): runs for 5 years, interest is added to the investment each year (compounded yearly) and paid at maturity. It qualifies for the Section 80C tax deduction (up to ₹1.5 lakh a year, old tax regime). Check the current rate at the post office. No TDS is cut.';
+  if (s.payoutMode === 'PAYOUT') return 'Interest is paid out to you regularly, so it works as simple interest on the amount invested.';
+  return s.interestType === 'SIMPLE' ? 'Interest is worked out as simple interest (usual for FDs under 6 months). Choose “Let me choose” below to change it.' : 'Interest is added to the deposit and earns interest too, compounded ' + (FREQ_NAME[s.compoundingFrequency] || 'every quarter') + '. This is how most banks work. Choose “Let me choose” below to change it.';
+}
+function fdAuto(s) { if (s.kind === 'NSC') return; s.interestType = s.payoutMode === 'PAYOUT' || (fdDays(s) > 0 && fdDays(s) < 180) ? 'SIMPLE' : 'COMPOUND'; if (s.interestType === 'COMPOUND' && !['MONTHLY', 'QUARTERLY', 'ANNUALLY', 'CUMULATIVE'].includes(s.compoundingFrequency)) s.compoundingFrequency = 'QUARTERLY'; }
 const INS_BASIS = { TERM: 'NONE', HEALTH: 'NONE', ULIP: 'MARKET', PENSION: 'GUARANTEED', MONEY_BACK: 'GUARANTEED', ENDOWMENT: 'BONUS', OTHER: 'OTHER' };
 // ----- calculator for amounts you update by hand: shows the current value, add / subtract, the updated value, Save / Discard -----
 const CALC_KEYS = new Set(['currentBalance', 'currentValue', 'outstandingBalance', 'currentAmount', 'totalContributed']);
@@ -1815,6 +1845,27 @@ const qtyEntries = (types, what, uK, aK) => ({ key: 'entries', label: 'Transacti
     return { txType: ne.type, unitsAllotted: sell ? -Math.round(q * 10000) / 10000 : Math.round(q * 10000) / 10000, navAtPurchase: pr, investedAmount: sell ? 0 : r2(q * pr), ...(sell ? { saleAmount: r2(q * pr) } : { saleAmount: null }), purchaseDate: tsOf(ne.date), isSip: ne.type === 'SIP' }; },
   dateKey: 'purchaseDate', line: txLine, after: txAfter(uK, aK), sum: txSum(uK, aK, what) });
 
+
+// APY: live helper under the form. Shows pension at 60, the government chart amount, missed months and co-contribution.
+function apyBox(st, ds) {
+  const n = k => { const v = parseFloat(String(st[k] == null ? '' : st[k]).replace(/,/g, '')); return isFinite(v) ? v : 0; };
+  const i = apyInfo({ startDate: ds.startDate ? tsOf(ds.startDate) : null, joinAge: n('joinAge') || null, pensionSlab: st.pensionSlab, monthlyContribution: n('monthlyContribution'), totalContributedSoFar: n('totalContributedSoFar'), recurringDayOfMonth: n('recurringDayOfMonth') || null, govtCo: st.govtCo });
+  const rows = [];
+  if (i.age == null) rows.push('Enter your age when you joined to see your pension date and to check the monthly amount against the government chart.');
+  else if (!i.ageOk) rows.push('APY is open from age 18 to 40.');
+  else {
+    rows.push('Pension ' + money(i.slab) + ' a month from ' + fmtDate(i.sixty) + ' (age 60, ' + i.yearsLeft + ' years to go, ' + i.yearsPay + ' years of paying). If you pass away your nominee gets about ' + money(i.nominee) + '.');
+    if (i.chart != null) rows.push(i.matches === false ? '⚠ The government chart says ' + money(i.chart) + ' a month for age ' + i.age + ' and a ' + money(i.slab) + ' pension. Your box says ' + money(n('monthlyContribution')) + '. Banks round a little and the chart can change, so check your passbook.' : (i.matches ? '✓ Monthly amount matches the government chart (' + money(i.chart) + ').' : ''));
+  }
+  if (i.expected != null) { if (i.missed > 0) rows.push('⚠ About ' + i.missed + ' month' + (i.missed > 1 ? 's' : '') + ' look unpaid (' + money(i.missed * n('monthlyContribution')) + '): ' + i.expected + ' due since the start, ' + i.paid + ' covered by “Total contributed”. Record them from Due now, or correct the total if your bank already took them. Late payment can cost a small fee, and the bank may freeze the account if payments stay missed (ask your bank).'); else rows.push('✓ Contributions look up to date (' + i.paid + ' months covered).'); }
+  if (i.expected != null) { const mc = n('monthlyContribution'), tot = n('totalContributedSoFar'), left = Math.round((tot - i.paid * mc) * 100) / 100;
+    rows.push('Note: months covered = Total contributed ÷ monthly amount, and it assumes you paid the same amount every month since the start. If your slab or the bank amount changed, or a late fee was added, this count is only approximate.');
+    if (i.ahead > 0) rows.push('ℹ “Total contributed” is ' + money(i.ahead * mc) + ' (' + i.ahead + ' month' + (i.ahead > 1 ? 's' : '') + ') more than the months due so far. Check the total, or you may have paid ahead.');
+    if (mc > 0 && tot > 0 && left > 1 && left < mc - 1) rows.push('ℹ “Total contributed” is not a whole number of ' + money(mc) + ' payments (about ' + money(left) + ' left over). The count above rounds down, so it is approximate.'); }
+  if (i.govt) rows.push('Government co-contribution, about ' + money(i.govt) + ' (50% of your yearly payment, up to ₹1,000, for the 5 years 2015-16 to 2019-20), is added to the value in Net Worth.');
+  return h('div', { class: 'small autonote' }, ...rows.filter(Boolean).map(t => h('div', { style: 'margin:4px 0' }, t)));
+}
+
 // ---- Credit card EMI plans: a spend converted to EMI. Schedule is kept on the card; paying an EMI lowers the pending value. ----
 function cardEmiBox(st, paint, api) {
   const plans = st.emiPlans || (st.emiPlans = []), r2 = v => Math.round(v * 100) / 100;
@@ -1852,16 +1903,26 @@ const WSPEC = {
       F.chips('kind', 'Type', [['FD', 'Fixed Deposit'], ['NSC', 'NSC']]), F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account / certificate no.', { ph: 'e.g. 5010 or last 4 digits' }),
       F.num('principalAmount', 'Amount invested', { req: 1, min: 0.01, rs: 1 }), F.date('startDate', 'Start date', { req: 1 }), F.num('interestRate', 'Interest rate (% per year)', { req: 1 }),
       { k: 'tenure', label: 'Tenure (fill any: years, months, days)', t: 'tenure' },
-      F.chips('payoutMode', 'Interest is', [['CUMULATIVE', 'Added to the deposit (cumulative)'], ['PAYOUT', 'Paid out to you regularly']]),
-      F.chips('interestType', 'Interest type', [['COMPOUND', 'Compound'], ['SIMPLE', 'Simple']], { show: s => s.payoutMode !== 'PAYOUT' }),
-      { k: '_note', t: 'note', text: s => s._auto ? 'Chosen for you: ' + fdAutoWhy(s) + ' You can change it.' : '' },
-      F.chips('compoundingFrequency', 'Compounds', COMPOUND, { show: s => s.interestType === 'COMPOUND' && s.payoutMode !== 'PAYOUT' }),
-      F.chips('payoutFrequency', 'Paid out', COMPOUND.slice(0, 3), { show: s => s.payoutMode === 'PAYOUT' }),
-      F.chips('_link', 'When interest is paid out, also add it as income to (optional)', () => [['', 'Nowhere'], ...(S.data.books || []).filter(b => b.bookType === 'EXPENSE' && !b.isArchived).flatMap(b => (b.accounts || []).filter(a => !a.isArchived).map(a => [b.name + '||' + a.name, a.name + ' · ' + b.name]))], { show: s => s.payoutMode === 'PAYOUT' }),
-      F.chips('autoRenewMode', 'On maturity', [['DISABLED', 'Do nothing'], ['PRINCIPAL_ONLY', 'Renew principal'], ['PRINCIPAL_PLUS_INTEREST', 'Renew with interest']]) ],
-    pre: st => { st._link = st.linkedAccount ? st.linkedAccount.bookName + '||' + st.linkedAccount.accountName : ''; },
-    post: rec => { const [bn, an] = String(rec._link || '').split('||'); rec.linkedAccount = rec.payoutMode === 'PAYOUT' && rec._link && an ? { bookName: bn, accountName: an } : null; delete rec._link; },
-    make: () => ({ kind: 'FD', name: '', bankName: '', accountOrCertificateNumber: '', principalAmount: '', startDate: Date.now(), interestRate: '', tenureMonths: '', tenureExtraDays: 0, interestType: 'COMPOUND', compoundingFrequency: 'QUARTERLY', payoutMode: 'CUMULATIVE', payoutFrequency: 'MONTHLY', autoRenewMode: 'DISABLED', lastInterestPayoutAt: null, isArchived: false }) },
+      F.chips('payoutMode', 'Interest is', [['CUMULATIVE', 'Added to the deposit (cumulative)'], ['PAYOUT', 'Paid out to you regularly']], { show: s => s.kind !== 'NSC' }),
+      { k: '_note', t: 'note', text: fdNote },
+      F.chips('_adv', 'How interest is calculated', [['', 'Automatic (usual for banks)'], ['1', 'Let me choose']], { show: s => s.kind !== 'NSC' && s.payoutMode !== 'PAYOUT' }),
+      F.chips('interestType', 'Interest type', [['COMPOUND', 'Compound'], ['SIMPLE', 'Simple']], { show: s => s.kind !== 'NSC' && s.payoutMode !== 'PAYOUT' && s._adv === '1' }),
+      F.chips('compoundingFrequency', 'Compounds', COMPOUND, { show: s => s.kind !== 'NSC' && s.interestType === 'COMPOUND' && s.payoutMode !== 'PAYOUT' && s._adv === '1' }),
+      F.chips('payoutFrequency', 'Paid out', COMPOUND.slice(0, 3), { show: s => s.kind !== 'NSC' && s.payoutMode === 'PAYOUT' }),
+      F.chips('_link', 'When interest is paid out, also add it as income to (optional)', () => [['', 'Nowhere'], ...(S.data.books || []).filter(b => b.bookType === 'EXPENSE' && !b.isArchived).flatMap(b => (b.accounts || []).filter(a => !a.isArchived).map(a => [b.name + '||' + a.name, a.name + ' · ' + b.name]))], { show: s => s.kind !== 'NSC' && s.payoutMode === 'PAYOUT' }),
+      F.chips('autoRenewMode', 'On maturity', [['DISABLED', 'Do nothing'], ['PRINCIPAL_ONLY', 'Renew principal'], ['PRINCIPAL_PLUS_INTEREST', 'Renew with interest']], { show: s => s.kind !== 'NSC' }),
+      F.chips('seniorCitizen', 'Holder is 60 or older? (decides the TDS limit)', [['false', 'No'], ['true', 'Yes']], { show: s => s.kind !== 'NSC' }),
+      F.num('closePenalty', 'If closed early, interest is lower by (% points, optional, usually 1)', { nullable: 1, show: s => s.kind !== 'NSC' }) ],
+    onChip: (k, v, st) => { if (k === 'kind' && v === 'NSC') { st.payoutMode = 'CUMULATIVE'; st.interestType = 'COMPOUND'; st.compoundingFrequency = 'ANNUALLY'; st.autoRenewMode = 'DISABLED'; st._ty = '5'; st._tm = ''; st._td = ''; st._auto = false; st._force = ['tenure']; }
+      if (k === 'kind' && v === 'FD') st._auto = true;
+      if (k === '_adv') { if (v === '') { st._auto = true; fdAuto(st); } else st._auto = false; } },
+    pre: st => { st._link = st.linkedAccount ? st.linkedAccount.bookName + '||' + st.linkedAccount.accountName : ''; st.seniorCitizen = String(!!st.seniorCitizen);
+      const days = (+st.tenureMonths || 0) * 30.4375 + (+st.tenureExtraDays || 0), autoT = st.payoutMode === 'PAYOUT' || (days > 0 && days < 180) ? 'SIMPLE' : 'COMPOUND';
+      st._adv = st.kind !== 'NSC' && st.payoutMode !== 'PAYOUT' && st.interestType && (st.interestType !== autoT || (autoT === 'COMPOUND' && st.compoundingFrequency && st.compoundingFrequency !== 'QUARTERLY')) ? '1' : ''; },
+    post: (rec, st) => { const [bn, an] = String(rec._link || '').split('||'); rec.linkedAccount = rec.payoutMode === 'PAYOUT' && rec._link && an ? { bookName: bn, accountName: an } : null; delete rec._link; delete rec._adv; rec.seniorCitizen = rec.seniorCitizen === 'true';
+      if (st.interestType) rec.interestType = st.interestType; if (st.compoundingFrequency) rec.compoundingFrequency = st.compoundingFrequency;
+      if (rec.kind === 'NSC') { rec.payoutMode = 'CUMULATIVE'; rec.interestType = 'COMPOUND'; rec.compoundingFrequency = 'ANNUALLY'; rec.autoRenewMode = 'DISABLED'; rec.seniorCitizen = false; rec.closePenalty = null; } },
+    make: () => ({ kind: 'FD', seniorCitizen: false, closePenalty: null, name: '', bankName: '', accountOrCertificateNumber: '', principalAmount: '', startDate: Date.now(), interestRate: '', tenureMonths: '', tenureExtraDays: 0, interestType: 'COMPOUND', compoundingFrequency: 'QUARTERLY', payoutMode: 'CUMULATIVE', payoutFrequency: 'MONTHLY', autoRenewMode: 'DISABLED', lastInterestPayoutAt: null, isArchived: false }) },
   rd: { arr: 'recurringDeposits', nameKey: 'name', autoName: ['bankName', 'accountOrCertificateNumber'], autoHint: 'the bank name or the account number', noun: 'RD', fields: [
       F.pick('bankName', 'Bank name', 'bank'), F.text('accountOrCertificateNumber', 'Account no.'),
       F.num('monthlyInstallment', 'Monthly instalment', { req: 1, min: 0.01, rs: 1 }), F.date('startDate', 'Start date', { req: 1 }), F.num('interestRate', 'Interest rate (% per year)', { req: 1 }),
@@ -1902,9 +1963,13 @@ Object.assign(WSPEC, {
   apy: { arr: 'apyAccounts', nameKey: 'name', noun: 'APY account', fields: [
       F.text('name', 'Name', { req: 1, ph: 'e.g. Atal Pension Yojana' }), F.text('pran', 'PRAN (optional)'), F.pick('bankName', 'Bank (optional)', 'bank'), F.text('accountNumber', 'Account no. (optional)'), F.text('ifsc', 'IFSC (optional)'),
       F.num('monthlyContribution', 'Monthly contribution', { req: 1, min: 0.01, rs: 1 }), F.chips('pensionSlab', 'Pension per month', [1000, 2000, 3000, 4000, 5000].map(v => [v, '₹' + v])),
-      F.date('startDate', 'Started on', { req: 1 }), F.num('recurringDayOfMonth', 'Contribution day of month (optional)', { nullable: 1, int: 1 }), F.num('totalContributedSoFar', 'Total contributed so far', { req: 1, rs: 1, zero: 1 }) ],
-    check: rec => rec.recurringDayOfMonth != null && (rec.recurringDayOfMonth < 1 || rec.recurringDayOfMonth > 31) ? 'The day of month must be between 1 and 31.' : '',
-    make: () => ({ name: '', pran: '', bankName: '', accountNumber: '', ifsc: '', monthlyContribution: '', pensionSlab: 1000, startDate: Date.now(), totalContributedSoFar: '', lastContributionDate: null, recurringDayOfMonth: null, isArchived: false }) },
+      F.date('startDate', 'Started on', { req: 1 }), F.num('joinAge', 'Your age when you joined (18 to 40, optional)', { nullable: 1, int: 1 }), F.num('recurringDayOfMonth', 'Contribution day of month (optional)', { nullable: 1, int: 1 }), F.num('totalContributedSoFar', 'Total contributed so far', { req: 1, rs: 1, zero: 1 }),
+      F.chips('govtCo', 'Government co-contribution? (joined before 31 Dec 2015)', [['false', 'No'], ['true', 'Yes, I received it']]) ],
+    extra: (st, paint, api, isEdit, src, ds) => apyBox(st, ds), liveExtra: true,
+    pre: st => { st.govtCo = String(!!st.govtCo); },
+    post: rec => { rec.govtCo = rec.govtCo === 'true'; },
+    check: rec => rec.joinAge != null && (rec.joinAge < 18 || rec.joinAge > 40) ? 'APY is open from age 18 to 40. Check your age when you joined.' : rec.recurringDayOfMonth != null && (rec.recurringDayOfMonth < 1 || rec.recurringDayOfMonth > 31) ? 'The day of month must be between 1 and 31.' : '',
+    make: () => ({ name: '', pran: '', bankName: '', accountNumber: '', ifsc: '', monthlyContribution: '', pensionSlab: 1000, startDate: Date.now(), joinAge: null, govtCo: false, totalContributedSoFar: '', lastContributionDate: null, recurringDayOfMonth: null, isArchived: false }) },
   mf: { arr: 'mutualFunds', nameKey: 'schemeName', noun: 'mutual fund', fields: [
       F.text('schemeName', 'Fund name', { req: 1, ph: 'e.g. Parag Parikh Flexi Cap' }), F.text('fundHouse', 'Fund house (optional)'), F.pick('platformName', 'Platform (optional)', 'platform'), F.text('folioNumber', 'Folio no. (optional)'), F.text('schemeCode', 'AMFI scheme code (optional)'),
       F.num('lastFetchedNav', 'Latest NAV (update it now and then)', { nullable: 1 }),
@@ -2176,18 +2241,19 @@ function openWealth(key, it, preset) {
   sheetForm((isEdit ? 'Edit ' : 'Add ') + spec.noun, api => {
     const fl = f => typeof f.label === 'function' ? f.label(st) : f.label;
     const fieldsBox = h('div', null), entBox = h('div', null), extraBox = h('div', null);
+    let liveX = () => {};
     const autoOf = o => (spec.autoName || []).map(k => String(o[k] == null ? '' : o[k]).trim()).filter(Boolean).join(' ');
     const prev = h('div', { class: 'small prevname' });
     const updPrev = () => { if (!spec.autoName) return; const n = autoOf(st) || (isEdit ? src.name : ''); prev.textContent = n ? 'Will be saved as: “' + n + '”' : 'The name is made from ' + spec.autoHint + '.'; };
     const renderField = f => {
         let ctl;
         if (f.t === 'note') { const t = f.text(st); return t ? h('div', { class: 'small autonote' }, t) : null; }
-        if (f.t === 'chips') { const o = typeof f.opts === 'function' ? f.opts(st) : f.opts; ctl = chipRow(o, () => st[f.k], v => { st[f.k] = v; if (spec.auto) { if (f.k === 'payoutMode') st._auto = true; else if (f.k === 'interestType') st._auto = false; if (st._auto) spec.auto(st); } paint(); }); }
-        else if (f.t === 'date') ctl = h('input', { type: 'date', value: ds[f.k], 'aria-label': fl(f), oninput: e => { ds[f.k] = e.target.value; } });
+        if (f.t === 'chips') { const o = typeof f.opts === 'function' ? f.opts(st) : f.opts; ctl = chipRow(o, () => st[f.k], v => { st[f.k] = v; if (spec.onChip) spec.onChip(f.k, v, st); if (spec.auto) { if (f.k === 'payoutMode') st._auto = true; else if (f.k === 'interestType') st._auto = false; if (st._auto) spec.auto(st); } paint(); }); }
+        else if (f.t === 'date') ctl = h('input', { type: 'date', value: ds[f.k], 'aria-label': fl(f), oninput: e => { ds[f.k] = e.target.value; liveX(); } });
         else if (f.t === 'pick') { const btn = h('button', { type: 'button', class: 'pickbtn' }, ''); const paintB = () => { btn.textContent = st[f.k] ? st[f.k] : 'Choose ' + (/^[aeiou]/.test(KIND_LABEL[f.kind]) ? 'an ' : 'a ') + KIND_LABEL[f.kind] + '…'; btn.className = 'pickbtn' + (st[f.k] ? '' : ' empty'); btn.append(h('span', { class: 'chev' }, '▾')); }; paintB();
           btn.onclick = () => openBankPicker(st[f.k], optionList(f.kind, S.data), (n, isNew) => { st[f.k] = n; if (isNew && !newPicks.some(x => x.kind === f.kind && sameName(x.name, n))) newPicks.push({ kind: f.kind, name: n }); paintB(); updPrev(); }, f.kind); ctl = btn; }
         else if (f.t === 'tenure') ctl = h('div', { class: 'ten3' }, [['_ty', 'Years'], ['_tm', 'Months'], ['_td', 'Days']].map(([k, l]) => h('label', { class: 'tenbox' }, h('input', { type: 'text', inputmode: 'numeric', value: st[k] || '', placeholder: '0', 'aria-label': l, autocomplete: 'off', oninput: e => { st[k] = e.target.value.replace(/\D/g, ''); if (spec.auto) { st._auto = true; paint(); } } }), h('span', null, l))));
-        else ctl = h('input', { type: 'text', value: st[f.k] == null ? '' : String(st[f.k]), inputmode: f.t === 'num' ? 'decimal' : null, placeholder: f.ph || '', 'aria-label': fl(f), autocomplete: 'off', oninput: e => { st[f.k] = e.target.value; updPrev(); refreshNotes(); } });
+        else ctl = h('input', { type: 'text', value: st[f.k] == null ? '' : String(st[f.k]), inputmode: f.t === 'num' ? 'decimal' : null, placeholder: f.ph || '', 'aria-label': fl(f), autocomplete: 'off', oninput: e => { st[f.k] = e.target.value; updPrev(); refreshNotes(); liveX(); } });
         if (f.t === 'num' && CALC_KEYS.has(f.k)) return h('div', null, h('div', { class: 'flbl' }, fl(f)), calcField(ctl, st, f, paint));
         return h('div', null, h('div', { class: 'flbl' }, fl(f)), ctl);
     };
@@ -2207,7 +2273,7 @@ function openWealth(key, it, preset) {
       });
       if (spec.autoName) { updPrev(); if (!prev.parentNode) { let li = 0; spec.fields.forEach((f, ix) => { if (spec.autoName.includes(f.k)) li = ix; }); wraps[li].after(prev); } }
       st._force = null; st._repaint = paint;
-      if (spec.extra) { const xn = spec.extra(st, paint, api, isEdit, src); extraBox.replaceChildren(...(xn ? [xn] : [])); }
+      if (spec.extra) { liveX = () => { if (!spec.liveExtra) return; const x2 = spec.extra(st, paint, api, isEdit, src, ds); extraBox.replaceChildren(...(x2 ? [x2] : [])); }; const xn = spec.extra(st, paint, api, isEdit, src, ds); extraBox.replaceChildren(...(xn ? [xn] : [])); }
       if (ent) {
         const sorted = ents.map((e, i) => ({ e, i })).sort((a, b) => b.e[ent.dateKey] - a.e[ent.dateKey]);
         const dIn = h('input', { type: 'date', value: ne.date, 'aria-label': 'Date', oninput: e => { ne.date = e.target.value; } });
