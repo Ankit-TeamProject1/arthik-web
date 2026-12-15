@@ -430,3 +430,15 @@ main input[type=search]{width:100%;box-sizing:border-box}
 .calcpad .cp-act button { flex: 1; height: 42px; border-radius: 10px; border: 1px solid var(--line, #ddd); background: transparent; color: inherit; font-size: 15px; }
 .calcpad .cp-act .cp-use { background: #387ed1; border-color: #387ed1; color: #fff; font-weight: 600; }
 @media print { .calcfloat, .calcpad { display: none !important; } }
+
+/* Trip book */
+.tgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.tgrid small{display:block;color:var(--mut2);font-size:12px}.tgrid b{font-size:17px}
+.trow{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:10px 4px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);text-align:left;text-decoration:none;font:inherit;cursor:pointer}
+.trow.dim{opacity:.65;cursor:default}.trow .tl{min-width:0;flex:1}.trow .tl b{display:block;overflow-wrap:anywhere}.trow .ta{font-weight:700;white-space:nowrap}.trow.in .ta{color:var(--up)}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.tscroll{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}.ttable{border-collapse:collapse;width:100%;font-size:13px}
+.ttable th,.ttable td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.ttable th{font-size:11px;text-transform:uppercase;color:var(--mut2)}.ttable .num{text-align:right;white-space:nowrap}
+.ttable tr.in td:nth-child(3){color:var(--up)}.ttable tr.tot td{font-weight:700;border-top:2px solid var(--line2)}
+textarea[readonly]{width:100%;font-size:13px;font-family:inherit;padding:8px;border:1px solid var(--line2);border-radius:4px;background:var(--soft);color:var(--ink)}
+@media print{.ttable{min-width:0}}
+.qbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.note.bad{border-left-color:var(--down)}
